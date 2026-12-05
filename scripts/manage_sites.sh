@@ -76,6 +76,7 @@ cmd_install() {
     cp "$SCRIPT_HOME/sync_audit.sh" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/webshell_investigate.sh" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/webshell_investigate.py" "$INSTALL_DIR/"
+    cp "$SCRIPT_HOME/alert_digest.sh" "$INSTALL_DIR/"
     chmod +x "$INSTALL_DIR"/*.sh
     chmod +x "$INSTALL_DIR/sync_audit.sh"
     chmod +x "$INSTALL_DIR/webshell_investigate.sh"
@@ -144,7 +145,13 @@ EOF
         systemctl disable webshell-monitor.service 2>/dev/null || true
     fi
 
+    if [ -f "$SCRIPT_HOME/systemd/webshell-alert-digest.service" ]; then
+        cp "$SCRIPT_HOME/systemd/webshell-alert-digest.service" /etc/systemd/system/
+        cp "$SCRIPT_HOME/systemd/webshell-alert-digest.timer" /etc/systemd/system/
+    fi
+
     systemctl daemon-reload
+    systemctl enable --now webshell-alert-digest.timer >/dev/null 2>&1 || true
 
     prepare_investigate_conf /etc/webshell-monitor/investigate.conf /
     if command -v apt-get >/dev/null 2>&1 && ! command -v auditctl >/dev/null 2>&1; then

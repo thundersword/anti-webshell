@@ -43,9 +43,15 @@ INOTIFY_FIFO=""
 PRINT_WATCH_DIRS=0
 SELF_TEST_CREATE_ALERT=0
 SELF_TEST_WHITELIST_TRACK=0
+SELF_TEST_WHITELIST_IMAGE=0
 SELF_TEST_INVESTIGATE=0
 SEND_ALERT_FILE=""
+LOG_ALERT_FILE=""
 INCIDENT_ID=""
+# Set to 1 while quarantining a disguised whitelist image so the timeline
+# anchor tells the investigator not to push a per-file alert.
+SUPPRESS_INVESTIGATION_ALERT=0
+QUARANTINE_RESULT_PATH=""
 INVESTIGATE_PATH=""
 INVESTIGATE_QUARANTINE=0
 INVESTIGATE_INCIDENT_ID=""
@@ -263,6 +269,7 @@ send_alert() {
 send_alert_from_file() {
     local path=$1
     local incident_id=${2:-}
+    local mode=${3:-send}
     local first="" subject body log_line reason_line line
     if [ ! -f "$path" ]; then
         log_message "CRITICAL" "入侵分析告警文件不存在: $path"
@@ -302,7 +309,9 @@ send_alert_from_file() {
             subject="未能生成入侵时间线 [$SITE_ID]"
             ;;
     esac
-    send_alert "$subject" "$body"
+    if [ "$mode" != "log" ]; then
+        send_alert "$subject" "$body"
+    fi
 }
 
 #######################################
@@ -548,6 +557,7 @@ launch_investigation() {
         AUTH_LOG_RESOLVED="$AUTH_LOG_RESOLVED" \
         AUDIT_LOG_RESOLVED="$AUDIT_LOG_RESOLVED" \
         ANCHOR_PATH="$anchor_path" \
+        SUPPRESS_ALERT="${SUPPRESS_INVESTIGATION_ALERT:-0}" \
         python3 - << 'PY'
 import json
 import os
@@ -569,6 +579,8 @@ payload = {
     "auth_log": os.environ.get("AUTH_LOG_RESOLVED", ""),
     "audit_log": os.environ.get("AUDIT_LOG_RESOLVED", ""),
 }
+if os.environ.get("SUPPRESS_ALERT") == "1":
+    payload["suppress_alert"] = True
 Path(os.environ["ANCHOR_PATH"]).write_text(
     json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
     encoding="utf-8",
@@ -597,6 +609,7 @@ quarantine_file() {
     local file=$1
     local reason=$2
     local alert_mode="${3:-}"
+    QUARANTINE_RESULT_PATH=""
 
     if [ ! -f "$file" ]; then
         return 1
@@ -611,6 +624,7 @@ quarantine_file() {
 
     if cp -p "$file" "$quarantine_path" 2>/dev/null; then
         rm -f "$file"
+        QUARANTINE_RESULT_PATH="$quarantine_path"
         incident_id=$(incident_id_for "$file")
         INVESTIGATE_INCIDENT_ID=$incident_id
         event_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -647,6 +661,152 @@ path_under_watch() {
         esac
     done
     return 1
+}
+
+# Lowercased final extension, or failure when the name is not an image type.
+image_extension_of() {
+    local base ext
+    base="${1##*/}"
+    case "$base" in
+        *.*) ;;
+        *) return 1 ;;
+    esac
+    ext="${base##*.}"
+    ext=$(printf '%s' "$ext" | tr '[:upper:]' '[:lower:]')
+    case "$ext" in
+        jpg|jpeg|png|gif|webp|bmp)
+            printf '%s' "$ext"
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# a.php.jpg — a dangerous type hiding behind an image suffix.
+filename_has_dangerous_inner_ext() {
+    local base lower stem part
+    base="${1##*/}"
+    lower=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    stem="${lower%.*}"
+    local IFS=.
+    for part in $stem; do
+        case "$part" in
+            ''|*[!a-z0-9]*) continue ;;
+        esac
+        case "|${DANGEROUS_EXTENSIONS}|" in
+            *"|${part}|"*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# Exit 0 when the bytes match the extension and contain no script marker.
+# <?= is only three bytes and shows up inside compressed images, so it is
+# checked in the last 8 KiB, where an appended tag would sit.
+image_is_real() {
+    if ! command -v python3 >/dev/null 2>&1; then
+        return 1
+    fi
+    python3 - "$1" "$2" << 'PY'
+import sys
+
+path, ext = sys.argv[1], sys.argv[2].lower()
+markers = (b"<?php", b"<script")
+short = b"<?="
+try:
+    fh = open(path, "rb")
+except OSError:
+    sys.exit(1)
+with fh:
+    header = fh.read(16)
+    if not header:
+        sys.exit(1)
+    tail = bytearray(header)
+    if any(marker in header for marker in markers) or short in header:
+        sys.exit(1)
+    while True:
+        chunk = fh.read(1024 * 1024)
+        if not chunk:
+            break
+        window = bytes(tail[-8:]) + chunk
+        if any(marker in window for marker in markers):
+            sys.exit(1)
+        tail.extend(chunk)
+        if len(tail) > 8192:
+            del tail[:-8192]
+    if short in tail:
+        sys.exit(1)
+
+def magic_ok(kind, head):
+    if kind in ("jpg", "jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if kind == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if kind == "gif":
+        return head.startswith(b"GIF87a") or head.startswith(b"GIF89a")
+    if kind == "webp":
+        return len(head) >= 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP"
+    if kind == "bmp":
+        return head.startswith(b"BM")
+    return False
+
+sys.exit(0 if magic_ok(ext, header) else 1)
+PY
+}
+
+append_disguise_spool() {
+    local file=$1
+    local quarantine_path=$2
+    local incident_id=$3
+    local spool="${WEBSHELL_DISGUISE_SPOOL:-/var/lib/webshell/alert-spool/disguise.jsonl}"
+    mkdir -p "$(dirname "$spool")" 2>/dev/null || true
+    SPOOL_PATH="$spool" \
+        SITE_ID="${SITE_ID:-}" \
+        FILE_PATH="$file" \
+        QUARANTINE_PATH="$quarantine_path" \
+        INCIDENT_ID="$incident_id" \
+        python3 - << 'PY'
+import fcntl
+import json
+import os
+import time
+from datetime import datetime
+
+spool = os.environ["SPOOL_PATH"]
+os.makedirs(os.path.dirname(spool), exist_ok=True)
+row = {
+    "site_id": os.environ.get("SITE_ID", ""),
+    "file_path": os.environ.get("FILE_PATH", ""),
+    "quarantine_path": os.environ.get("QUARANTINE_PATH", ""),
+    "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    "epoch": int(time.time()),
+    "incident_id": os.environ.get("INCIDENT_ID", ""),
+}
+lock_path = spool + ".lock"
+with open(lock_path, "a", encoding="utf-8") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(spool, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    fcntl.flock(lock, fcntl.LOCK_UN)
+PY
+}
+
+# Quarantine a disguised image and queue one digest line. No per-file push.
+handle_disguise_image() {
+    local file=$1
+    SUPPRESS_INVESTIGATION_ALERT=1
+    if quarantine_file "$file" "白名单伪装文件" "no_alert"; then
+        append_disguise_spool "$file" "$QUARANTINE_RESULT_PATH" "$INVESTIGATE_INCIDENT_ID" \
+            || log_message "ERROR" "无法写入伪装文件队列: $file"
+    else
+        send_alert "🚨 白名单伪装文件隔离失败 [$SITE_ID]" "白名单伪装文件隔离失败
+站点: $SITE_ID
+文件: $file
+时间: $(date '+%Y-%m-%d %H:%M:%S')
+服务器: $(hostname)
+文件仍在原处，请立即检查。"
+    fi
+    SUPPRESS_INVESTIGATION_ALERT=0
 }
 
 # Track a file that was not quarantined automatically.
@@ -698,6 +858,15 @@ handle_create() {
         return 0
     fi
     if is_whitelisted "$file"; then
+        local img_ext=""
+        if img_ext=$(image_extension_of "$file"); then
+            if filename_has_dangerous_inner_ext "$file" || ! image_is_real "$file" "$img_ext"; then
+                handle_disguise_image "$file"
+            else
+                log_message "INFO" "白名单图片已放行: $file"
+            fi
+            return 0
+        fi
         if [ "${TRACK_WHITELIST:-false}" = "true" ]; then
             local incident_id event_time
             incident_id=$(incident_id_for "$file")
@@ -1237,7 +1406,7 @@ run_self_test_whitelist_track() {
     WEBSHELL_INVESTIGATE_CONF="$tmp/missing-investigate.conf"
     : >"$WEBSHELL_INVESTIGATE_COMMAND_LOG"
 
-    file="$PROJECT_DIR/uploads/a.jpg"
+    file="$PROJECT_DIR/uploads/a.dat"
     printf 'x\n' >"$file"
 
     fail() {
@@ -1324,6 +1493,148 @@ PY
     after=$(wc -l < "$tmp/anchors.txt" | tr -d ' ')
     if [ "$before" != "1" ] || [ "$after" != "$before" ]; then
         fail "noisy path changed anchor count from $before to $after"
+        return 1
+    fi
+
+    rm -rf "$tmp"
+    echo "OK"
+    return 0
+}
+
+run_self_test_whitelist_image() {
+    local tmp real php poly double anchors quiet
+    tmp=$(mktemp -d)
+    SITE_ID="wimage"
+    PROJECT_DIR="$tmp/site"
+    LOG_FILE="$tmp/monitor.log"
+    LOG_RELAXED=1
+    QUARANTINE_DIR="$tmp/quarantine"
+    BACKUP_DIR="$tmp/backup"
+    mkdir -p "$PROJECT_DIR/uploads" "$QUARANTINE_DIR" "$tmp/incidents"
+    touch "$LOG_FILE"
+    WHITELIST_DIRS=("$PROJECT_DIR/uploads")
+    TRACK_WHITELIST="true"
+    WEBSHELL_INVESTIGATE_DRY_RUN=1
+    WEBSHELL_INCIDENTS_DIR="$tmp/incidents"
+    WEBSHELL_INVESTIGATE_COMMAND_LOG="$tmp/commands.log"
+    WEBSHELL_INVESTIGATE_CONF="$tmp/missing-investigate.conf"
+    WEBSHELL_DISGUISE_SPOOL="$tmp/disguise.jsonl"
+    : >"$WEBSHELL_INVESTIGATE_COMMAND_LOG"
+    self_test_alerts_log="$tmp/alerts.log"
+    : >"$self_test_alerts_log"
+
+    send_alert() {
+        {
+            echo '---ALERT---'
+            printf '%s\n' "$1"
+        } >>"$self_test_alerts_log"
+    }
+
+    fail() {
+        echo "FAIL: $1" >&2
+        rm -rf "$tmp"
+        return 1
+    }
+
+    real="$PROJECT_DIR/uploads/ok.jpg"
+    printf '\377\330\377\340real-image' >"$real"
+    handle_create "$real"
+    if [ ! -f "$real" ]; then
+        fail "real jpeg was removed"
+        return 1
+    fi
+    if grep -q "白名单新增文件" "$LOG_FILE"; then
+        fail "real jpeg started a whitelist track"
+        return 1
+    fi
+    if ! grep -q "白名单图片已放行: $real" "$LOG_FILE"; then
+        fail "real jpeg was not logged as allowed"
+        return 1
+    fi
+    if [ -s "$self_test_alerts_log" ]; then
+        fail "real jpeg sent an alert"
+        return 1
+    fi
+    find "$tmp/incidents" -name '*.anchor.json' >"$tmp/anchors.txt"
+    if [ -s "$tmp/anchors.txt" ]; then
+        fail "real jpeg wrote an anchor"
+        return 1
+    fi
+
+    php="$PROJECT_DIR/uploads/shell.jpg"
+    printf '<?php echo 1;\n' >"$php"
+    handle_create "$php"
+    if [ -f "$php" ]; then
+        fail "php jpg was left in place"
+        return 1
+    fi
+    if ! grep -q "隔离原因: 白名单伪装文件" "$LOG_FILE"; then
+        fail "php jpg missing quarantine reason"
+        return 1
+    fi
+    if ! grep -q "$php" "$WEBSHELL_DISGUISE_SPOOL"; then
+        fail "php jpg missing spool line"
+        return 1
+    fi
+
+    poly="$PROJECT_DIR/uploads/poly.jpg"
+    printf '\377\330\377\340<?php echo 1;\n' >"$poly"
+    handle_create "$poly"
+    if [ -f "$poly" ]; then
+        fail "polyglot jpg was left in place"
+        return 1
+    fi
+    if ! grep -q "$poly" "$WEBSHELL_DISGUISE_SPOOL"; then
+        fail "polyglot jpg missing spool line"
+        return 1
+    fi
+
+    double="$PROJECT_DIR/uploads/a.php.jpg"
+    printf '\377\330\377\340jpeg' >"$double"
+    handle_create "$double"
+    if [ -f "$double" ]; then
+        fail "double extension jpg was left in place"
+        return 1
+    fi
+    if ! grep -q "a.php.jpg" "$WEBSHELL_DISGUISE_SPOOL"; then
+        fail "double extension jpg missing spool line"
+        return 1
+    fi
+
+    if [ -s "$self_test_alerts_log" ]; then
+        fail "disguise quarantine sent an alert"
+        return 1
+    fi
+    find "$tmp/incidents" -name '*.anchor.json' >"$tmp/anchors.txt"
+    anchors=$(wc -l <"$tmp/anchors.txt" | tr -d ' ')
+    if [ "$anchors" != "3" ]; then
+        fail "expected 3 anchors, got $anchors"
+        return 1
+    fi
+    python3 - "$tmp/anchors.txt" << 'PY'
+import json, sys
+paths = [line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+for path in paths:
+    data = json.load(open(path, encoding="utf-8"))
+    assert data.get("suppress_alert") is True, path
+    assert data.get("reason") == "白名单伪装文件", path
+PY
+    if [ "$?" -ne 0 ]; then
+        fail "anchor missing suppress_alert"
+        return 1
+    fi
+    if grep -q 'systemd-run' "$WEBSHELL_INVESTIGATE_COMMAND_LOG"; then
+        fail "dry-run called systemd-run"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    TRACK_WHITELIST="false"
+    quiet="$PROJECT_DIR/uploads/quiet.jpg"
+    printf '<?php echo 2;\n' >"$quiet"
+    handle_create "$quiet"
+    if [ -f "$quiet" ]; then
+        fail "tracking off left a php jpg in place"
         return 1
     fi
 
@@ -1555,6 +1866,7 @@ Webshell监控脚本（多站点）
   $0 --site <id> --unlock        解除锁定并放行发版，直到 --lock
   $0 --site <id> --lock-status   查看关键文件锁定状态
   $0 --site <id> --incident-id <id> --send-alert-file <文件>  发送入侵时间线告警后退出
+  $0 --site <id> --incident-id <id> --log-alert-file <文件>  只记录入侵结论，不推送
   $0 --site <id> --investigate <绝对路径> [--quarantine]  手动追踪；--quarantine 时先隔离
   $0 --help                      显示帮助信息
 
@@ -1564,6 +1876,7 @@ Webshell监控脚本（多站点）
   $0 --project-dir <目录>        覆盖 PROJECT_DIR（与 --print-watch-dirs 联用）
   $0 --self-test-create-alert    新建文件告警逻辑自检（供 scripts/tests 使用）
   $0 --self-test-whitelist-track  白名单新文件追踪自检（供 scripts/tests 使用）
+  $0 --self-test-whitelist-image  白名单图片放行与伪装隔离自检（供 scripts/tests 使用）
   $0 --self-test-investigate     隔离后入侵分析启动自检（供 scripts/tests 使用）
 
 配置目录: $CONFIG_ROOT/<site_id>.conf
@@ -1583,6 +1896,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --send-alert-file)
             SEND_ALERT_FILE="$2"
+            shift 2
+            ;;
+        --log-alert-file)
+            LOG_ALERT_FILE="$2"
             shift 2
             ;;
         --investigate)
@@ -1644,6 +1961,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --self-test-whitelist-track)
             SELF_TEST_WHITELIST_TRACK=1
+            shift
+            ;;
+        --self-test-whitelist-image)
+            SELF_TEST_WHITELIST_IMAGE=1
             shift
             ;;
         --self-test-investigate)
@@ -1709,6 +2030,12 @@ if [ "${SELF_TEST_WHITELIST_TRACK:-0}" = "1" ]; then
     exit $?
 fi
 
+if [ "${SELF_TEST_WHITELIST_IMAGE:-0}" = "1" ]; then
+    set +e
+    run_self_test_whitelist_image
+    exit $?
+fi
+
 if [ "${SELF_TEST_INVESTIGATE:-0}" = "1" ]; then
     set +e
     run_self_test_investigate
@@ -1729,7 +2056,12 @@ if [ -n "$INVESTIGATE_PATH" ]; then
 fi
 
 if [ -n "${SEND_ALERT_FILE:-}" ]; then
-    send_alert_from_file "$SEND_ALERT_FILE" "${INCIDENT_ID:-}" || exit $?
+    send_alert_from_file "$SEND_ALERT_FILE" "${INCIDENT_ID:-}" send || exit $?
+    exit 0
+fi
+
+if [ -n "${LOG_ALERT_FILE:-}" ]; then
+    send_alert_from_file "$LOG_ALERT_FILE" "${INCIDENT_ID:-}" log || exit $?
     exit 0
 fi
 

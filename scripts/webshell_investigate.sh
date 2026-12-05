@@ -47,6 +47,22 @@ write_failure_body() {
     > "$BODY"
 }
 
+anchor_suppresses_alert() {
+  local line
+  [ -n "${ANCHOR:-}" ] && [ -r "$ANCHOR" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *'"suppress_alert"'*)
+        case "$line" in
+          *true*) return 0 ;;
+        esac
+        return 1
+        ;;
+    esac
+  done < "$ANCHOR"
+  return 1
+}
+
 short_reason() {
   local line=""
   if [ -f "$ERR" ]; then
@@ -61,6 +77,11 @@ short_reason() {
   fi
   printf '%s' "分析失败"
 }
+
+suppress_alert=0
+if anchor_suppresses_alert; then
+  suppress_alert=1
+fi
 
 py_rc=0
 if ! command -v python3 >/dev/null 2>&1; then
@@ -94,5 +115,9 @@ if monitor_on_path=$(command -v webshell_monitor.sh 2>/dev/null); then
 fi
 incident_id="${ANCHOR##*/}"
 incident_id="${incident_id%.anchor.json}"
-"$monitor" --site "$SITE" --incident-id "$incident_id" --send-alert-file "$BODY" || true
+if [ "$suppress_alert" = "1" ]; then
+  "$monitor" --site "$SITE" --incident-id "$incident_id" --log-alert-file "$BODY" || true
+else
+  "$monitor" --site "$SITE" --incident-id "$incident_id" --send-alert-file "$BODY" || true
+fi
 exit 0

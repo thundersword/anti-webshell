@@ -1,0 +1,6 @@
+[Unit]
+Description=Send one digest for quarantined disguise files
+
+[Service]
+Type=oneshot
+ExecStart=/opt/webshell_monitor/alert_digest.sh

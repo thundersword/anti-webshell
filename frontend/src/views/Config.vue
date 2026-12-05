@@ -76,7 +76,7 @@
             </el-form-item>
             <el-form-item label="追踪白名单文件">
               <el-switch v-model="protect.track_whitelist" @change="saveProtect" />
-              <span class="hint">白名单目录里的新文件按出现时间做入侵时间线并告警，文件不隔离</span>
+              <span class="hint">真图片只记录；伪装成图片的脚本会隔离；安静时段的汇总早上再发</span>
             </el-form-item>
             <el-form-item label="访问日志">
               <el-input v-model="protect.access_log" :disabled="!protectLoaded" />

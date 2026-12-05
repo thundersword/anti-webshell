@@ -38,6 +38,16 @@
           </template>
         </el-table-column>
       </el-table>
+      <el-form inline style="margin-top: 16px">
+        <el-form-item label="安静时段">
+          <el-input v-model="quietStart" style="width: 100px" placeholder="23:00" />
+          <span style="margin: 0 8px">至</span>
+          <el-input v-model="quietEnd" style="width: 100px" placeholder="07:00" />
+        </el-form-item>
+      </el-form>
+      <p style="margin: 0 0 12px; color: var(--el-text-color-secondary)">
+        此时间内白名单伪装文件只隔离不推送，结束后合并成一条。按服务器本地时间。跨过午夜时开始写在结束前面，例如 23:00 至 07:00。
+      </p>
       <el-button
         type="primary"
         :loading="alertSaving"
@@ -60,11 +70,16 @@ export default {
   setup() {
     const alertConfigs = ref([])
     const alertSaving = ref(false)
+    const quietStart = ref('23:00')
+    const quietEnd = ref('07:00')
 
     const loadAlertConfigs = async () => {
       try {
         const data = await api.get('/config/alert-config')
         alertConfigs.value = data
+        const policy = await api.get('/config/alert-policy')
+        quietStart.value = policy.quiet_start || '23:00'
+        quietEnd.value = policy.quiet_end || '07:00'
       } catch (error) {
         ElMessage.error('加载告警配置失败')
       }
@@ -79,9 +94,13 @@ export default {
             enabled: row.enabled,
             webhook_url: row.webhook_url,
             alert_email: row.alert_email
-          }))
+          })),
+          quiet_start: quietStart.value,
+          quiet_end: quietEnd.value
         })
         alertConfigs.value = data.channels || []
+        if (data.quiet_start) quietStart.value = data.quiet_start
+        if (data.quiet_end) quietEnd.value = data.quiet_end
         ElMessage.success('告警配置已保存')
       } catch (error) {
         ElMessage.error('保存告警配置失败')
@@ -106,6 +125,8 @@ export default {
     return {
       alertConfigs,
       alertSaving,
+      quietStart,
+      quietEnd,
       saveAlerts,
       getAlertTypeName
     }

@@ -353,6 +353,64 @@ def test_global_alert_config_seed_and_update(client, tmp_path):
     assert site["wechat_webhook"] == "https://qyapi.example/hook-new"
 
 
+def test_alert_policy_roundtrip(client, tmp_path, monkeypatch):
+    policy = tmp_path / "alert-policy.conf"
+    monkeypatch.setenv("WEBSHELL_ALERT_POLICY", str(policy))
+    headers = _login(client)
+    loaded = client.get("/api/config/alert-policy", headers=headers)
+    assert loaded.status_code == 200
+    assert loaded.get_json() == {"quiet_start": "23:00", "quiet_end": "07:00"}
+
+    saved = client.put(
+        "/api/config/alert-policy",
+        headers=headers,
+        json={"quiet_start": "00:30", "quiet_end": "06:00"},
+    )
+    assert saved.status_code == 200
+    assert saved.get_json() == {"quiet_start": "00:30", "quiet_end": "06:00"}
+    text = policy.read_text(encoding="utf-8")
+    assert 'QUIET_START="00:30"' in text
+    assert 'QUIET_END="06:00"' in text
+
+    bad = client.put(
+        "/api/config/alert-policy",
+        headers=headers,
+        json={"quiet_start": "25:00", "quiet_end": "06:00"},
+    )
+    assert bad.status_code == 400
+    same = client.put(
+        "/api/config/alert-policy",
+        headers=headers,
+        json={"quiet_start": "06:00", "quiet_end": "06:00"},
+    )
+    assert same.status_code == 400
+    assert 'QUIET_START="00:30"' in policy.read_text(encoding="utf-8")
+
+    rows = client.get("/api/config/alert-config", headers=headers).get_json()
+    batched = client.put(
+        "/api/config/alert-config",
+        headers=headers,
+        json={
+            "channels": [
+                {
+                    "id": row["id"],
+                    "enabled": row["enabled"],
+                    "webhook_url": row.get("webhook_url"),
+                    "alert_email": row.get("alert_email"),
+                }
+                for row in rows
+            ],
+            "quiet_start": "22:15",
+            "quiet_end": "07:45",
+        },
+    )
+    assert batched.status_code == 200
+    body = batched.get_json()
+    assert body["quiet_start"] == "22:15"
+    assert body["quiet_end"] == "07:45"
+    assert 'QUIET_START="22:15"' in policy.read_text(encoding="utf-8")
+
+
 def test_global_alert_get_without_sites(client):
     headers = _login(client)
     r = client.get("/api/config/alert-config", headers=headers)

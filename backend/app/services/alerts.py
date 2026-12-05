@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from ..models import AlertConfig, Site, db
 from .site_sync import sync_site
 
 CHANNEL_TYPES = ("email", "wechat", "dingtalk")
+_HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+DEFAULT_QUIET_START = "23:00"
+DEFAULT_QUIET_END = "07:00"
 
 
 def ensure_global_alert_rows() -> list[AlertConfig]:
@@ -102,6 +106,60 @@ def _patch_controlplane_env(values: dict[str, str]) -> bool:
         out.append(f'{key}="{mapping[key]}"')
     try:
         env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def alert_policy_path() -> Path:
+    return Path(os.environ.get("WEBSHELL_ALERT_POLICY", "/etc/webshell-monitor/alert-policy.conf"))
+
+
+def _hhmm(value: str) -> str | None:
+    text = (value or "").strip()
+    if not _HHMM.match(text):
+        return None
+    return text
+
+
+def validate_quiet_window(start: str, end: str) -> tuple[str, str] | None:
+    parsed_start = _hhmm(start)
+    parsed_end = _hhmm(end)
+    if not parsed_start or not parsed_end or parsed_start == parsed_end:
+        return None
+    return parsed_start, parsed_end
+
+
+def read_alert_policy() -> dict[str, str]:
+    start, end = DEFAULT_QUIET_START, DEFAULT_QUIET_END
+    path = alert_policy_path()
+    if path.is_file():
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            parsed = _hhmm(value.strip().strip("'\""))
+            if key.strip() == "QUIET_START" and parsed:
+                start = parsed
+            elif key.strip() == "QUIET_END" and parsed:
+                end = parsed
+    if start == end:
+        return {"quiet_start": DEFAULT_QUIET_START, "quiet_end": DEFAULT_QUIET_END}
+    return {"quiet_start": start, "quiet_end": end}
+
+
+def write_alert_policy(start: str, end: str) -> bool:
+    window = validate_quiet_window(start, end)
+    if window is None:
+        return False
+    path = alert_policy_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f'QUIET_START="{window[0]}"\nQUIET_END="{window[1]}"\n',
+            encoding="utf-8",
+        )
         return True
     except OSError:
         return False

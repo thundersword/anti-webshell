@@ -12,6 +12,7 @@ const GLOBAL_API_PATHS = [
   '/self-guard',
   '/service/self-guard',
   '/config/alert-config',
+  '/config/alert-policy',
   '/profiles',
   '/auth/',
   '/health'

@@ -2,7 +2,13 @@ from flask import jsonify, request
 from flask_jwt_extended import jwt_required
 
 from ..models import AlertConfig, CriticalFile, WhitelistDir, db
-from ..services.alerts import apply_global_alerts, ensure_global_alert_rows
+from ..services.alerts import (
+    apply_global_alerts,
+    ensure_global_alert_rows,
+    read_alert_policy,
+    validate_quiet_window,
+    write_alert_policy,
+)
 from ..services.site_sync import sync_site
 from . import api_bp
 from .sites import _current_site
@@ -97,6 +103,24 @@ def list_alert_config():
     return jsonify([r.to_dict() for r in rows])
 
 
+@api_bp.get("/config/alert-policy")
+@jwt_required()
+def get_alert_policy():
+    return jsonify(read_alert_policy())
+
+
+@api_bp.put("/config/alert-policy")
+@jwt_required()
+def put_alert_policy():
+    data = request.get_json(silent=True) or {}
+    window = validate_quiet_window(data.get("quiet_start") or "", data.get("quiet_end") or "")
+    if window is None:
+        return jsonify(error="安静时段格式应为 HH:MM，且开始和结束不能相同"), 400
+    if not write_alert_policy(*window):
+        return jsonify(error="无法写入安静时段配置"), 500
+    return jsonify(read_alert_policy())
+
+
 def _apply_alert_row_fields(row: AlertConfig, data: dict) -> None:
     if "enabled" in data:
         row.enabled = bool(data["enabled"])
@@ -112,6 +136,11 @@ def update_alert_config_batch():
     """Update multiple global channels then fan-out once."""
     data = request.get_json(silent=True) or {}
     channels = data.get("channels") or []
+    quiet = None
+    if "quiet_start" in data or "quiet_end" in data:
+        quiet = validate_quiet_window(data.get("quiet_start") or "", data.get("quiet_end") or "")
+        if quiet is None:
+            return jsonify(error="安静时段格式应为 HH:MM，且开始和结束不能相同"), 400
     ensure_global_alert_rows()
     by_id = {
         r.id: r
@@ -128,10 +157,15 @@ def update_alert_config_batch():
         updated.append(row)
     db.session.commit()
     apply_result = apply_global_alerts()
+    if quiet is not None and not write_alert_policy(*quiet):
+        return jsonify(error="无法写入安静时段配置"), 500
+    policy = read_alert_policy()
     return jsonify(
         channels=[r.to_dict() for r in ensure_global_alert_rows()],
         apply=apply_result,
         updated=len(updated),
+        quiet_start=policy["quiet_start"],
+        quiet_end=policy["quiet_end"],
     )
 
 
