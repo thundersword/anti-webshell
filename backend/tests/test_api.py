@@ -691,3 +691,46 @@ def test_whitelist_track_log_is_file_create_with_incident(client, tmp_path):
     assert created["event_type"] == "file_create"
     assert created["file_path"] == "/www/wwwroot/blog/public/uploads/a.jpg"
     assert created["incident_id"] == "20261128T031800Z_aabbccdd"
+
+
+def test_manual_scan_dry_run_flow(client, tmp_path):
+    headers = _login(client)
+    project = tmp_path / "scanroot"
+    project.mkdir()
+    (project / "index.php").write_text("<?php echo 1;", encoding="utf-8")
+    created = client.post(
+        "/api/sites",
+        headers=headers,
+        json={
+            "site_id": "scan1",
+            "name": "Scan1",
+            "project_dir": str(project),
+            "profile": "plain_php",
+            "start": False,
+        },
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+
+    started = client.post("/api/scans", headers={**headers, "X-Site-Id": "scan1"})
+    assert started.status_code == 201, started.get_data(as_text=True)
+    job = started.get_json()
+    assert job["site_id"] == "scan1"
+    assert job["status"] in ("pending", "running", "done")
+
+    import time
+
+    detail = None
+    for _ in range(40):
+        resp = client.get(f"/api/scans/{job['id']}", headers={**headers, "X-Site-Id": "scan1"})
+        assert resp.status_code == 200
+        detail = resp.get_json()
+        if detail["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert detail is not None
+    assert detail["status"] == "done", detail
+    assert "findings" in detail
+
+    listed = client.get("/api/scans", headers={**headers, "X-Site-Id": "scan1"})
+    assert listed.status_code == 200
+    assert any(j["id"] == job["id"] for j in listed.get_json())

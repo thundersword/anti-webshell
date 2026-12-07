@@ -55,6 +55,10 @@ QUARANTINE_RESULT_PATH=""
 INVESTIGATE_PATH=""
 INVESTIGATE_QUARANTINE=0
 INVESTIGATE_INCIDENT_ID=""
+DO_SCAN=0
+# Set by detect_file_threat / match helpers when a rule hits.
+LAST_HIT_RULE_ID=""
+LAST_HIT_DETAIL=""
 # Relaxed logging: skip hard failures when appending to LOG_FILE (debug CLI only).
 LOG_RELAXED=0
 
@@ -204,7 +208,11 @@ log_message() {
     if [ -n "${SITE_ID:-}" ]; then
         prefix="[$timestamp] [$level] [site=$SITE_ID]"
     fi
-    echo "$prefix $message"
+    if [ "${LOG_TO_STDERR:-0}" = "1" ]; then
+        echo "$prefix $message" >&2
+    else
+        echo "$prefix $message"
+    fi
     if [ "${LOG_RELAXED:-0}" = "1" ]; then
         mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null || true
         echo "$prefix $message" >> "$LOG_FILE" 2>/dev/null || true
@@ -348,18 +356,19 @@ is_noisy_path() {
     return 1
 }
 
-check_file_content() {
+# Content-rule match. Sets LAST_HIT_RULE_ID / LAST_HIT_DETAIL. Exit 0 = hit.
+match_content_rules() {
     local file=$1
+    local php_patterns=()
+    local html_patterns=()
+    local pattern
     if [ ! -r "$file" ]; then
         return 1
     fi
 
-    local php_patterns=()
-    local html_patterns=()
     load_rules_from_file_into "$PHP_RULES_FILE" php_patterns
     load_rules_from_file_into "$HTML_RULES_FILE" html_patterns
 
-    # Fallback if rule files missing
     if [ ${#php_patterns[@]} -eq 0 ]; then
         php_patterns=(
             "eval\s*\("
@@ -368,12 +377,15 @@ check_file_content() {
             "exec\s*\("
             "shell_exec\s*\("
             "passthru\s*\("
+            "__HALT_COMPILER"
+            "FileCookieJar"
         )
     fi
 
-    local pattern
     for pattern in "${php_patterns[@]}"; do
         if grep -qiE "$pattern" "$file" 2>/dev/null; then
+            LAST_HIT_RULE_ID="php:$pattern"
+            LAST_HIT_DETAIL="PHP可疑模式: $pattern"
             log_message "WARNING" "文件包含PHP可疑模式: $pattern in $file"
             return 0
         fi
@@ -382,6 +394,8 @@ check_file_content() {
     if [[ "$file" =~ \.(html|htm|shtml)$ ]]; then
         for pattern in "${html_patterns[@]}"; do
             if grep -qiE "$pattern" "$file" 2>/dev/null; then
+                LAST_HIT_RULE_ID="html:$pattern"
+                LAST_HIT_DETAIL="HTML可疑模式: $pattern"
                 log_message "WARNING" "文件包含HTML可疑模式: $pattern in $file"
                 return 0
             fi
@@ -389,6 +403,50 @@ check_file_content() {
     fi
 
     return 1
+}
+
+# Image disguise / PHAR-in-image. Sets LAST_HIT_*. Exit 0 = hit.
+match_disguise_image() {
+    local file=$1
+    local img_ext=""
+    if ! img_ext=$(image_extension_of "$file"); then
+        return 1
+    fi
+    if filename_has_dangerous_inner_ext "$file"; then
+        LAST_HIT_RULE_ID="dangerous_inner_ext"
+        LAST_HIT_DETAIL="图片文件名内嵌危险扩展名"
+        return 0
+    fi
+    if ! image_is_real "$file" "$img_ext"; then
+        LAST_HIT_RULE_ID="phar_disguised_image"
+        LAST_HIT_DETAIL="图片魔数不符或内嵌脚本/PHAR特征"
+        return 0
+    fi
+    return 1
+}
+
+# Shared detector for realtime + manual scan. Exit 0 = threat.
+detect_file_threat() {
+    local file=$1
+    LAST_HIT_RULE_ID=""
+    LAST_HIT_DETAIL=""
+    if [ ! -r "$file" ]; then
+        return 1
+    fi
+    if match_disguise_image "$file"; then
+        return 0
+    fi
+    if match_content_rules "$file"; then
+        return 0
+    fi
+    return 1
+}
+
+check_file_content() {
+    local file=$1
+    LAST_HIT_RULE_ID=""
+    LAST_HIT_DETAIL=""
+    match_content_rules "$file"
 }
 
 create_alert_stamp_path() {
@@ -711,7 +769,7 @@ image_is_real() {
 import sys
 
 path, ext = sys.argv[1], sys.argv[2].lower()
-markers = (b"<?php", b"<script")
+markers = (b"<?php", b"<script", b"__HALT_COMPILER", b"GBMB")
 short = b"<?="
 try:
     fh = open(path, "rb")
@@ -728,13 +786,13 @@ with fh:
         chunk = fh.read(1024 * 1024)
         if not chunk:
             break
-        window = bytes(tail[-8:]) + chunk
+        window = bytes(tail[-32:]) + chunk
         if any(marker in window for marker in markers):
             sys.exit(1)
         tail.extend(chunk)
         if len(tail) > 8192:
             del tail[:-8192]
-    if short in tail:
+    if short in tail or b"__HALT_COMPILER" in tail or b"GBMB" in tail:
         sys.exit(1)
 
 def magic_ok(kind, head):
@@ -877,6 +935,22 @@ handle_create() {
         return 0
     fi
 
+    # Non-whitelist disguised images / PHAR-as-jpg (shared detector).
+    if image_extension_of "$file" >/dev/null; then
+        sleep 1
+        if detect_file_threat "$file"; then
+            local reason="${LAST_HIT_DETAIL:-伪装图片/PHAR特征}"
+            log_message "WARNING" "监控目录伪装图片: $file rule=${LAST_HIT_RULE_ID:-unknown}"
+            if should_send_create_alert "$file"; then
+                quarantine_file "$file" "$reason"
+                mark_create_alert_sent "$file"
+            else
+                quarantine_file "$file" "$reason" "no_alert"
+            fi
+            return 0
+        fi
+    fi
+
     local is_dangerous=0
     if [[ "$file" =~ \.($DANGEROUS_EXTENSIONS)$ ]]; then
         is_dangerous=1
@@ -885,9 +959,9 @@ handle_create() {
     if [ "$is_dangerous" -eq 1 ]; then
         log_message "WARNING" "监控目录新增可疑文件: $file"
         sleep 1
-        if [ "${STRICT_QUARANTINE:-false}" = "true" ] || check_file_content "$file"; then
-            local reason="包含Webshell特征代码"
-            if [ "${STRICT_QUARANTINE:-false}" = "true" ] && ! check_file_content "$file"; then
+        if [ "${STRICT_QUARANTINE:-false}" = "true" ] || detect_file_threat "$file"; then
+            local reason="${LAST_HIT_DETAIL:-包含Webshell特征代码}"
+            if [ "${STRICT_QUARANTINE:-false}" = "true" ] && [ -z "${LAST_HIT_RULE_ID:-}" ]; then
                 reason="STRICT_QUARANTINE: 危险扩展名文件"
             fi
             # quarantine_file already send_alert — mark dedupe to suppress generic create alert
@@ -1852,6 +1926,87 @@ require_site_arg() {
     fi
 }
 
+# On-demand tree scan: report only, never quarantine. JSON on stdout.
+run_manual_scan() {
+    local root file scanned=0 findings=0 skipped=0
+    local tmp_findings
+    tmp_findings=$(mktemp)
+    trap 'rm -f "$tmp_findings"' RETURN
+
+    log_message "INFO" "开始手动扫描 site=$SITE_ID"
+
+    for root in "${WATCH_DIRS[@]}"; do
+        [ -d "$root" ] || continue
+        while IFS= read -r -d '' file; do
+            if is_noisy_path "$file"; then
+                continue
+            fi
+            if [ ! -f "$file" ] || [ -L "$file" ]; then
+                skipped=$((skipped + 1))
+                continue
+            fi
+            if [ ! -r "$file" ]; then
+                skipped=$((skipped + 1))
+                continue
+            fi
+            scanned=$((scanned + 1))
+            if detect_file_threat "$file"; then
+                findings=$((findings + 1))
+                printf '%s\t%s\t%s\t%s\n' \
+                    "$file" \
+                    "${LAST_HIT_RULE_ID:-unknown}" \
+                    "CRITICAL" \
+                    "${LAST_HIT_DETAIL:-suspicious}" >>"$tmp_findings"
+            fi
+            if [ $((scanned % 50)) -eq 0 ]; then
+                printf 'PROGRESS files_scanned=%s findings=%s skipped=%s\n' \
+                    "$scanned" "$findings" "$skipped" >&2
+            fi
+        done < <(find "$root" -type f -print0 2>/dev/null)
+    done
+
+    printf 'PROGRESS files_scanned=%s findings=%s skipped=%s\n' \
+        "$scanned" "$findings" "$skipped" >&2
+
+    SCANNED="$scanned" FINDINGS_COUNT="$findings" SKIPPED="$skipped" \
+        SITE_ID="$SITE_ID" FINDINGS_FILE="$tmp_findings" \
+        python3 - << 'PY'
+import json
+import os
+
+rows = []
+path = os.environ.get("FINDINGS_FILE", "")
+if path and os.path.isfile(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.split("\t", 3)
+            if len(parts) < 4:
+                continue
+            rows.append(
+                {
+                    "file_path": parts[0],
+                    "rule_id": parts[1],
+                    "severity": parts[2],
+                    "detail": parts[3],
+                }
+            )
+
+out = {
+    "ok": True,
+    "site_id": os.environ.get("SITE_ID", ""),
+    "files_scanned": int(os.environ.get("SCANNED", "0")),
+    "findings_count": int(os.environ.get("FINDINGS_COUNT", "0")),
+    "skipped": int(os.environ.get("SKIPPED", "0")),
+    "findings": rows,
+}
+print(json.dumps(out, ensure_ascii=False))
+PY
+    log_message "INFO" "手动扫描完成 site=$SITE_ID scanned=$scanned findings=$findings skipped=$skipped"
+}
+
 print_help() {
     cat << EOF
 Webshell监控脚本（多站点）
@@ -1859,6 +2014,7 @@ Webshell监控脚本（多站点）
 用法:
   $0 --site <id>                 启动监控服务
   $0 --site <id> --report        生成状态报告
+  $0 --site <id> --scan          手动全量扫描（只报告不隔离，stdout 输出 JSON）
   $0 --site <id> --backup        手动创建/更新关键文件备份
   $0 --site <id> --restore <路径> 手动恢复指定文件
   $0 --site <id> --list-backups  列出所有备份文件
@@ -1916,6 +2072,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --report)
             ACTION="report"
+            shift
+            ;;
+        --scan)
+            DO_SCAN=1
             shift
             ;;
         --backup)
@@ -2049,6 +2209,13 @@ fi
 
 require_site_arg
 load_site_config "$SITE_ID"
+
+if [ "${DO_SCAN:-0}" = "1" ]; then
+    LOG_RELAXED=1
+    LOG_TO_STDERR=1
+    run_manual_scan
+    exit 0
+fi
 
 if [ -n "$INVESTIGATE_PATH" ]; then
     manual_investigate "$INVESTIGATE_PATH" "$INVESTIGATE_QUARANTINE"

@@ -54,6 +54,12 @@ const routes = [
             name: 'SiteEvents',
             component: () => import('../views/Events.vue'),
             meta: { title: '站点事件' }
+          },
+          {
+            path: 'scan',
+            name: 'SiteScan',
+            component: () => import('../views/SiteScan.vue'),
+            meta: { title: '站点扫描' }
           }
         ]
       },

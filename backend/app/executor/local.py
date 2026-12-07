@@ -620,6 +620,93 @@ class LocalSystemdExecutor(Executor):
         )
         return ExecResult(ok=True, data=data)
 
+    def scan_site(self, site_id: str) -> ExecResult:
+        if not SITE_ID_RE.match(site_id):
+            return ExecResult(ok=False, message="invalid site_id")
+        script = self.install_dir / "webshell_monitor.sh"
+        args = [str(script), "--site", site_id, "--scan"]
+        if self.dry_run:
+            return ExecResult(
+                ok=True,
+                message="dry-run",
+                stdout=json.dumps(
+                    {
+                        "ok": True,
+                        "site_id": site_id,
+                        "files_scanned": 0,
+                        "findings_count": 0,
+                        "skipped": 0,
+                        "findings": [],
+                    }
+                ),
+                data={
+                    "files_scanned": 0,
+                    "findings_count": 0,
+                    "skipped": 0,
+                    "findings": [],
+                    "command": args,
+                },
+            )
+        try:
+            proc = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                timeout=1800,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return ExecResult(ok=False, message="扫描超时")
+        except Exception as exc:  # noqa: BLE001
+            return ExecResult(ok=False, message=str(exc))
+
+        stdout = proc.stdout or ""
+        payload = None
+        for line in reversed(stdout.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                payload = json.loads(line)
+                break
+            except json.JSONDecodeError:
+                continue
+        if payload is None:
+            detail = (proc.stderr or stdout or "扫描失败").strip()
+            message = detail.splitlines()[-1] if detail else "扫描失败"
+            if proc.returncode != 0:
+                return ExecResult(
+                    ok=False,
+                    message=message,
+                    stdout=stdout,
+                    stderr=proc.stderr or "",
+                )
+            return ExecResult(
+                ok=False,
+                message="扫描结果无法解析",
+                stdout=stdout,
+                stderr=proc.stderr or "",
+            )
+
+        findings = payload.get("findings") or []
+        if not isinstance(findings, list):
+            findings = []
+        data = {
+            "files_scanned": int(payload.get("files_scanned") or 0),
+            "findings_count": int(payload.get("findings_count") or len(findings)),
+            "skipped": int(payload.get("skipped") or 0),
+            "findings": findings,
+        }
+        if proc.returncode != 0 and not findings:
+            return ExecResult(
+                ok=False,
+                message=(proc.stderr or stdout or "扫描失败").strip().splitlines()[-1],
+                stdout=stdout,
+                stderr=proc.stderr or "",
+                data=data,
+            )
+        return ExecResult(ok=True, message="ok", stdout=stdout, stderr=proc.stderr or "", data=data)
+
     def investigate_path(self, site_id: str, file_path: str, quarantine: bool = False) -> ExecResult:
         if not SITE_ID_RE.match(site_id):
             return ExecResult(ok=False, message="invalid site_id")
@@ -749,6 +836,9 @@ class RemoteAgentExecutor(Executor):
         return self._nyi()
 
     def investigate_path(self, site_id: str, file_path: str, quarantine: bool = False) -> ExecResult:
+        return self._nyi()
+
+    def scan_site(self, site_id: str) -> ExecResult:
         return self._nyi()
 
 

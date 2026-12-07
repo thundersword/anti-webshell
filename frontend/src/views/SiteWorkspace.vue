@@ -6,6 +6,7 @@
       <el-tab-pane label="配置" name="config" />
       <el-tab-pane label="监控" name="monitor" />
       <el-tab-pane label="事件" name="events" />
+      <el-tab-pane label="扫描" name="scan" />
     </el-tabs>
     <router-view :key="siteId" />
   </div>
@@ -40,6 +41,7 @@ export default {
       if (name === 'SiteConfig') return 'config'
       if (name === 'SiteMonitor') return 'monitor'
       if (name === 'SiteEvents') return 'events'
+      if (name === 'SiteScan') return 'scan'
       return 'overview'
     })
 
@@ -47,7 +49,8 @@ export default {
       overview: () => `/sites/${props.siteId}`,
       config: () => `/sites/${props.siteId}/config`,
       monitor: () => `/sites/${props.siteId}/monitor`,
-      events: () => `/sites/${props.siteId}/events`
+      events: () => `/sites/${props.siteId}/events`,
+      scan: () => `/sites/${props.siteId}/scan`
     }
 
     const onTab = (tab) => {

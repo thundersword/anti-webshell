@@ -81,3 +81,8 @@ class Executor(ABC):
     @abstractmethod
     def audit_status(self, site_id: str) -> ExecResult:
         ...
+
+    @abstractmethod
+    def scan_site(self, site_id: str) -> ExecResult:
+        """On-demand tree scan; returns findings in data, never quarantines."""
+        ...

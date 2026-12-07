@@ -207,3 +207,73 @@ class AuditLog(db.Model):
     action = db.Column(db.String(100))
     detail = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=utcnow)
+
+
+class ScanJob(db.Model):
+    __tablename__ = "scan_jobs"
+
+    id = db.Column(db.Integer, primary_key=True)
+    site_id = db.Column(db.String(64), index=True, nullable=False)
+    status = db.Column(db.String(20), default="pending", index=True)  # pending|running|done|failed
+    files_scanned = db.Column(db.Integer, default=0)
+    findings_count = db.Column(db.Integer, default=0)
+    error_message = db.Column(db.Text)
+    created_by = db.Column(db.String(50))
+    started_at = db.Column(db.DateTime)
+    finished_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=utcnow, index=True)
+
+    findings = db.relationship(
+        "ScanFinding", backref="job", cascade="all, delete-orphan", lazy="dynamic"
+    )
+
+    def to_dict(self, include_findings=False, finding_status=None):
+        data = {
+            "id": self.id,
+            "site_id": self.site_id,
+            "status": self.status,
+            "files_scanned": self.files_scanned or 0,
+            "findings_count": self.findings_count or 0,
+            "error_message": self.error_message,
+            "created_by": self.created_by,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+        if include_findings:
+            q = self.findings.order_by(ScanFinding.id.asc())
+            if finding_status:
+                q = q.filter_by(status=finding_status)
+            data["findings"] = [f.to_dict() for f in q.all()]
+        return data
+
+
+class ScanFinding(db.Model):
+    __tablename__ = "scan_findings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.Integer, db.ForeignKey("scan_jobs.id"), nullable=False, index=True)
+    site_id = db.Column(db.String(64), index=True, nullable=False)
+    file_path = db.Column(db.String(500), nullable=False)
+    rule_id = db.Column(db.String(200))
+    severity = db.Column(db.String(20), default="CRITICAL")
+    detail = db.Column(db.Text)
+    status = db.Column(db.String(20), default="pending", index=True)  # pending|quarantined|dismissed
+    incident_id = db.Column(db.String(64))
+    created_at = db.Column(db.DateTime, default=utcnow)
+    resolved_at = db.Column(db.DateTime)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "job_id": self.job_id,
+            "site_id": self.site_id,
+            "file_path": self.file_path,
+            "rule_id": self.rule_id,
+            "severity": self.severity,
+            "detail": self.detail,
+            "status": self.status,
+            "incident_id": self.incident_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+        }
