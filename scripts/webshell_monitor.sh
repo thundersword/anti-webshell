@@ -45,6 +45,7 @@ SELF_TEST_CREATE_ALERT=0
 SELF_TEST_WHITELIST_TRACK=0
 SELF_TEST_WHITELIST_IMAGE=0
 SELF_TEST_INVESTIGATE=0
+SELF_TEST_CONTENT_FP=0
 SEND_ALERT_FILE=""
 LOG_ALERT_FILE=""
 INCIDENT_ID=""
@@ -356,7 +357,69 @@ is_noisy_path() {
     return 1
 }
 
+# Lowercased final extension of a path (empty when none).
+file_extension_of() {
+    local base="${1##*/}"
+    case "$base" in
+        *.*) ;;
+        *)
+            printf ''
+            return 0
+            ;;
+    esac
+    printf '%s' "${base##*.}" | tr '[:upper:]' '[:lower:]'
+}
+
+# Known frontend vendor bundles — do not run content rules on these basenames.
+is_frontend_vendor_asset() {
+    local base lower
+    base="${1##*/}"
+    lower=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    case "$lower" in
+        jquery.js|jquery.min.js|jquery-*.js|jquery_*.js|jquery*.min.js) return 0 ;;
+        vue.js|vue.min.js|vue.runtime*.js|vue.global*.js|vue.common*.js|vue.esm*.js) return 0 ;;
+        react.js|react.min.js|react.production*.js|react-dom*.js) return 0 ;;
+        angular*.js|zone.js|polyfills*.js) return 0 ;;
+        bootstrap*.js|bootstrap*.css|lodash*.js|lodash.min.js|underscore*.js) return 0 ;;
+        moment*.js|axios*.js|axios.min.js|element-ui*.js|element-plus*.js) return 0 ;;
+        chunk-vendors*.js|vendors-*.js|vendor-*.js) return 0 ;;
+        *.min.js|*.min.css|*.js.map|*.css.map|*.woff|*.woff2|*.ttf|*.eot) return 0 ;;
+    esac
+    return 1
+}
+
+# PHP / shell / server-side script extensions that should use PHP webshell rules.
+is_php_rule_target() {
+    local ext
+    ext=$(file_extension_of "$1")
+    case "$ext" in
+        php|php3|php4|php5|phtml|pht|phps|phar|inc|module)
+            return 0
+            ;;
+        # HTML can embed PHP tags / one-liners.
+        html|htm|shtml)
+            return 0
+            ;;
+        # Other server-side script types from the dangerous set.
+        sh|py|pl|cgi|asp|aspx|jsp)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+is_html_rule_target() {
+    local ext
+    ext=$(file_extension_of "$1")
+    case "$ext" in
+        html|htm|shtml) return 0 ;;
+    esac
+    return 1
+}
+
 # Content-rule match. Sets LAST_HIT_RULE_ID / LAST_HIT_DETAIL. Exit 0 = hit.
+# PHP rules apply only to server-side / HTML targets — never to vue.js / jquery.js.
+# HTML rules are high-signal only (see html_malware.rules).
 match_content_rules() {
     local file=$1
     local php_patterns=()
@@ -365,33 +428,46 @@ match_content_rules() {
     if [ ! -r "$file" ]; then
         return 1
     fi
-
-    load_rules_from_file_into "$PHP_RULES_FILE" php_patterns
-    load_rules_from_file_into "$HTML_RULES_FILE" html_patterns
-
-    if [ ${#php_patterns[@]} -eq 0 ]; then
-        php_patterns=(
-            "eval\s*\("
-            "base64_decode.*eval"
-            "system\s*\("
-            "exec\s*\("
-            "shell_exec\s*\("
-            "passthru\s*\("
-            "__HALT_COMPILER"
-            "FileCookieJar"
-        )
+    if is_frontend_vendor_asset "$file"; then
+        return 1
     fi
 
-    for pattern in "${php_patterns[@]}"; do
-        if grep -qiE "$pattern" "$file" 2>/dev/null; then
-            LAST_HIT_RULE_ID="php:$pattern"
-            LAST_HIT_DETAIL="PHP可疑模式: $pattern"
-            log_message "WARNING" "文件包含PHP可疑模式: $pattern in $file"
-            return 0
+    local apply_php_rules=0
+    if is_php_rule_target "$file"; then
+        apply_php_rules=1
+        # SPA/HTML often embeds JS eval()/cookie helpers. Only apply PHP webshell
+        # regexes to HTML when PHP tags or other high-confidence markers appear.
+        if is_html_rule_target "$file" \
+            && ! grep -qiE '<\?php|<\?=|__HALT_COMPILER|FileCookieJar' "$file" 2>/dev/null; then
+            apply_php_rules=0
         fi
-    done
+    fi
+    if [ "$apply_php_rules" -eq 1 ]; then
+        load_rules_from_file_into "$PHP_RULES_FILE" php_patterns
+        if [ ${#php_patterns[@]} -eq 0 ]; then
+            php_patterns=(
+                "eval\s*\("
+                "base64_decode.*eval"
+                "system\s*\("
+                "exec\s*\("
+                "shell_exec\s*\("
+                "passthru\s*\("
+                "__HALT_COMPILER"
+                "FileCookieJar"
+            )
+        fi
+        for pattern in "${php_patterns[@]}"; do
+            if grep -qiE "$pattern" "$file" 2>/dev/null; then
+                LAST_HIT_RULE_ID="php:$pattern"
+                LAST_HIT_DETAIL="PHP可疑模式: $pattern"
+                log_message "WARNING" "文件包含PHP可疑模式: $pattern in $file"
+                return 0
+            fi
+        done
+    fi
 
-    if [[ "$file" =~ \.(html|htm|shtml)$ ]]; then
+    if is_html_rule_target "$file"; then
+        load_rules_from_file_into "$HTML_RULES_FILE" html_patterns
         for pattern in "${html_patterns[@]}"; do
             if grep -qiE "$pattern" "$file" 2>/dev/null; then
                 LAST_HIT_RULE_ID="html:$pattern"
@@ -1926,6 +2002,79 @@ require_site_arg() {
     fi
 }
 
+# Frontend libs / SPA pages must not trip content rules; webshells still should.
+run_self_test_content_fp() {
+    local tmp jquery vue spa shell html_shell
+    tmp=$(mktemp -d)
+    SITE_ID="cfp"
+    PROJECT_DIR="$tmp/site"
+    LOG_FILE="$tmp/monitor.log"
+    LOG_RELAXED=1
+    LOG_TO_STDERR=1
+    PHP_RULES_FILE="$SCRIPT_HOME/rules/php_webshell.rules"
+    HTML_RULES_FILE="$SCRIPT_HOME/rules/html_malware.rules"
+    mkdir -p "$PROJECT_DIR/static" "$PROJECT_DIR/public"
+    touch "$LOG_FILE"
+
+    fail() {
+        echo "FAIL: $1" >&2
+        rm -rf "$tmp"
+        return 1
+    }
+
+    jquery="$PROJECT_DIR/static/jquery.min.js"
+    printf 'function n(e){return eval(e);}\nvar document={cookie:"a=1"};\natob("YQ==");\n' >"$jquery"
+    if detect_file_threat "$jquery"; then
+        fail "jquery.min.js false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    vue="$PROJECT_DIR/static/vue.js"
+    printf 'function callHook(){eval("1");}\nexport default {};\n' >"$vue"
+    if detect_file_threat "$vue"; then
+        fail "vue.js false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    spa="$PROJECT_DIR/public/index.html"
+    cat >"$spa" <<'HTML'
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SPA</title></head>
+<body>
+<div id="app"></div>
+<script>
+  eval("console.log(1)");
+  document.cookie = "x=1";
+  atob("YQ==");
+  String.fromCharCode(60);
+</script>
+<script src="/static/vue.js"></script>
+</body></html>
+HTML
+    if detect_file_threat "$spa"; then
+        fail "SPA html false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    shell="$PROJECT_DIR/public/s.php"
+    printf '<?php eval($_GET["x"]);\n' >"$shell"
+    if ! detect_file_threat "$shell"; then
+        fail "php webshell was not detected"
+        return 1
+    fi
+
+    html_shell="$PROJECT_DIR/public/drop.html"
+    printf '<html><body><?php system($_GET["c"]); ?></body></html>\n' >"$html_shell"
+    if ! detect_file_threat "$html_shell"; then
+        fail "html-embedded php webshell was not detected"
+        return 1
+    fi
+
+    rm -rf "$tmp"
+    echo "OK"
+    return 0
+}
+
 # On-demand tree scan: report only, never quarantine. JSON on stdout.
 run_manual_scan() {
     local root file scanned=0 findings=0 skipped=0
@@ -2034,6 +2183,7 @@ Webshell监控脚本（多站点）
   $0 --self-test-whitelist-track  白名单新文件追踪自检（供 scripts/tests 使用）
   $0 --self-test-whitelist-image  白名单图片放行与伪装隔离自检（供 scripts/tests 使用）
   $0 --self-test-investigate     隔离后入侵分析启动自检（供 scripts/tests 使用）
+  $0 --self-test-content-fp      前端库/SPA 误报抑制自检（供 scripts/tests 使用）
 
 配置目录: $CONFIG_ROOT/<site_id>.conf
 systemd:  systemctl start webshell-monitor@<site_id>
@@ -2131,6 +2281,10 @@ while [[ $# -gt 0 ]]; do
             SELF_TEST_INVESTIGATE=1
             shift
             ;;
+        --self-test-content-fp)
+            SELF_TEST_CONTENT_FP=1
+            shift
+            ;;
         --prepare-config-write)
             ACTION="prepare-config-write"
             CONFIG_WRITE_PATH="$2"
@@ -2199,6 +2353,12 @@ fi
 if [ "${SELF_TEST_INVESTIGATE:-0}" = "1" ]; then
     set +e
     run_self_test_investigate
+    exit $?
+fi
+
+if [ "${SELF_TEST_CONTENT_FP:-0}" = "1" ]; then
+    set +e
+    run_self_test_content_fp
     exit $?
 fi
 
