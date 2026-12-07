@@ -446,14 +446,14 @@ match_content_rules() {
         load_rules_from_file_into "$PHP_RULES_FILE" php_patterns
         if [ ${#php_patterns[@]} -eq 0 ]; then
             php_patterns=(
-                "eval\s*\("
+                "eval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)"
+                "system\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)"
                 "base64_decode.*eval"
-                "system\s*\("
-                "exec\s*\("
-                "shell_exec\s*\("
-                "passthru\s*\("
+                "\$_(GET|POST|REQUEST|COOKIE|SERVER)\s*\[[^\]]+\]\s*\("
                 "__HALT_COMPILER"
                 "FileCookieJar"
+                "MARKOK"
+                "copy\s*\(\s*\$_(GET|POST|REQUEST)"
             )
         fi
         for pattern in "${php_patterns[@]}"; do
@@ -2067,6 +2067,40 @@ HTML
     printf '<html><body><?php system($_GET["c"]); ?></body></html>\n' >"$html_shell"
     if ! detect_file_threat "$html_shell"; then
         fail "html-embedded php webshell was not detected"
+        return 1
+    fi
+
+    # Legitimate app PHP: bare helpers without request-driven execution.
+    normal="$PROJECT_DIR/public/Upload.php"
+    cat >"$normal" <<'PHP'
+<?php
+namespace app\controller;
+class Upload {
+    public function save($file) {
+        return move_uploaded_file($file['tmp_name'], $file['path']);
+    }
+    public function dispatch($cb, $args) {
+        return call_user_func($cb, $args);
+    }
+    public function runCmd($cmd) {
+        return exec($cmd);
+    }
+    public function dump() {
+        phpinfo();
+        eval('return 1;');
+        system('uname');
+    }
+}
+PHP
+    if detect_file_threat "$normal"; then
+        fail "normal app php false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    dropper="$PROJECT_DIR/public/x.php"
+    printf "%s\n" "<?=isset(\$_GET['c'])?copy(\$_GET['u'],\$_GET['f']):print('MARKOK')?>" >"$dropper"
+    if ! detect_file_threat "$dropper"; then
+        fail "MARKOK dropper was not detected"
         return 1
     fi
 

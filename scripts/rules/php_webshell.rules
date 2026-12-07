@@ -1,29 +1,40 @@
 # One regex per line (grep -E). Lines starting with # are comments.
-eval\s*\(
+# Prefer high-confidence webshell patterns: attacker-controlled input
+# combined with code/command execution. Avoid bare eval/exec/system/
+# call_user_func/move_uploaded_file — common in legitimate PHP apps.
+
+# Direct request-as-function / request into eval/assert/system family
+\$_(GET|POST|REQUEST|COOKIE|SERVER)\s*\[[^\]]+\]\s*\(
+eval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+assert\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+system\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+exec\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+shell_exec\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+passthru\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+popen\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+proc_open\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+pcntl_exec\s*\(\s*\$_(GET|POST|REQUEST|COOKIE|SERVER)
+
+# Obfuscated / packed payload execution
 base64_decode.*eval
-system\s*\(
-exec\s*\(
-shell_exec\s*\(
-passthru\s*\(
-\$_(GET|POST|REQUEST)\[.*\].*eval
-assert\s*\(.*\$
-create_function
-call_user_func
+eval\s*\([^;\n]{0,120}(base64_decode|gzinflate|gzuncompress|str_rot13|gzdecode)
+assert\s*\([^;\n]{0,120}(base64_decode|gzinflate|str_rot13)
+gzinflate\s*\(.*eval
+str_rot13\s*\(.*eval
+create_function\s*\(
+preg_replace\s*\([^)]*\/[a-z]*e[a-z]*['\"]
 preg_replace.*\/e
-phpinfo\s*\(
+
+# Classic one-liner / dropper helpers tied to request input
+copy\s*\(\s*\$_(GET|POST|REQUEST)
+file_put_contents\s*\([^;\n]{0,160}\$_(GET|POST|REQUEST|FILES)
+fwrite\s*\([^;\n]{0,160}\$_(GET|POST|REQUEST)
+`[^`]*\$_(GET|POST|REQUEST)
+<\?=\s*\$_(GET|POST|REQUEST)
+<\?php\s+@?(eval|assert|system|passthru|shell_exec)\s*\(
+
+# Unique / high-signal webshell & PHAR gadget markers
 __HALT_COMPILER
 FileCookieJar
 GuzzleHttp\\Cookie\\FileCookieJar
 MARKOK
-copy\s*\(\s*\$_(GET|POST|REQUEST)
-assert\s*\(
-preg_replace\s*\(.+\/e
-gzinflate\s*\(.*eval
-str_rot13\s*\(.*eval
-move_uploaded_file
-file_put_contents\s*\(.*\$_(GET|POST|REQUEST|FILES)
-fwrite\s*\(.*\$_(GET|POST|REQUEST)
-`.*\$_(GET|POST|REQUEST)
-pcntl_exec
-proc_open
-popen\s*\(
