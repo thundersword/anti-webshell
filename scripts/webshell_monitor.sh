@@ -852,18 +852,21 @@ import sys
 
 path, ext = sys.argv[1], sys.argv[2].lower()
 
-def magic_ok(kind, head):
-    if kind in ("jpg", "jpeg"):
-        return head.startswith(b"\xff\xd8\xff")
-    if kind == "png":
-        return head.startswith(b"\x89PNG\r\n\x1a\n")
-    if kind == "gif":
-        return head.startswith(b"GIF87a") or head.startswith(b"GIF89a")
-    if kind == "webp":
-        return len(head) >= 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP"
-    if kind == "bmp":
-        return head.startswith(b"BM")
-    return False
+def detect_image_kind(head):
+    """Return actual image kind from magic, ignoring the filename extension.
+    Real assets are often PNG/WebP saved as .jpg/.jpeg by design tools.
+    """
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"GIF87a") or head.startswith(b"GIF89a"):
+        return "gif"
+    if len(head) >= 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "webp"
+    if head.startswith(b"BM"):
+        return "bmp"
+    return ""
 
 def trailing_after_image(kind, data):
     """Bytes appended after a normal image terminator, if any."""
@@ -895,7 +898,12 @@ try:
 except OSError:
     sys.exit(1)
 
-if not data or not magic_ok(ext, data):
+if not data:
+    sys.exit(1)
+
+# Accept any known image magic. Extension mismatch alone is not malice.
+kind = detect_image_kind(data)
+if not kind:
     sys.exit(1)
 
 if any(m in data for m in long_markers):
@@ -907,8 +915,8 @@ if any(m in data for m in long_markers):
 if any(m in data[:32] for m in edge_markers):
     sys.exit(1)
 
-# Payload appended after a well-formed image end.
-trailing = trailing_after_image(ext, data)
+# Payload appended after a well-formed image end (use actual kind).
+trailing = trailing_after_image(kind, data)
 if trailing and any(m in trailing for m in edge_markers):
     sys.exit(1)
 
@@ -2163,6 +2171,24 @@ PY
     printf 'GBMB' >>"$phar"
     if ! detect_file_threat "$phar"; then
         fail "PHAR-disguised jpg was not detected"
+        return 1
+    fi
+
+    # Real PNG bytes saved as .jpeg (common design-tool export) must pass.
+    png_as_jpeg="$PROJECT_DIR/public/icon.jpeg"
+    python3 - "$png_as_jpeg" <<'PY'
+import sys
+path = sys.argv[1]
+# Minimal valid-looking PNG signature + IHDR-ish + IEND.
+open(path, "wb").write(
+    b"\x89PNG\r\n\x1a\n"
+    + b"\x00\x00\x00\rIHDR"
+    + b"\x00" * 17
+    + b"IEND\xaeB`\x82"
+)
+PY
+    if detect_file_threat "$png_as_jpeg"; then
+        fail "png-as-jpeg false positive rule=${LAST_HIT_RULE_ID:-}"
         return 1
     fi
 
