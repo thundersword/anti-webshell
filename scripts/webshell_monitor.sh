@@ -834,42 +834,23 @@ filename_has_dangerous_inner_ext() {
     return 1
 }
 
-# Exit 0 when the bytes match the extension and contain no script marker.
-# <?= is only three bytes and shows up inside compressed images, so it is
-# checked in the last 8 KiB, where an appended tag would sit.
+# Exit 0 when the bytes look like a real image for the given extension.
+# Short markers (<?=, <script, GBMB) occur inside compressed image payloads and
+# must NOT be scanned across the whole file — that caused normal photo FPs.
+# Strategy:
+#   1) extension magic must match
+#   2) long high-confidence stubs (__HALT_COMPILER / FileCookieJar) anywhere
+#   3) script open tags only near the start (polyglot) or after image EOF trailer
+#   4) PHAR signature GBMB only in the last 32B
 image_is_real() {
     if ! command -v python3 >/dev/null 2>&1; then
-        return 1
+        # Missing tooling: do not treat every image as fake (avoid mass FP).
+        return 0
     fi
     python3 - "$1" "$2" << 'PY'
 import sys
 
 path, ext = sys.argv[1], sys.argv[2].lower()
-markers = (b"<?php", b"<script", b"__HALT_COMPILER", b"GBMB")
-short = b"<?="
-try:
-    fh = open(path, "rb")
-except OSError:
-    sys.exit(1)
-with fh:
-    header = fh.read(16)
-    if not header:
-        sys.exit(1)
-    tail = bytearray(header)
-    if any(marker in header for marker in markers) or short in header:
-        sys.exit(1)
-    while True:
-        chunk = fh.read(1024 * 1024)
-        if not chunk:
-            break
-        window = bytes(tail[-32:]) + chunk
-        if any(marker in window for marker in markers):
-            sys.exit(1)
-        tail.extend(chunk)
-        if len(tail) > 8192:
-            del tail[:-8192]
-    if short in tail or b"__HALT_COMPILER" in tail or b"GBMB" in tail:
-        sys.exit(1)
 
 def magic_ok(kind, head):
     if kind in ("jpg", "jpeg"):
@@ -884,7 +865,58 @@ def magic_ok(kind, head):
         return head.startswith(b"BM")
     return False
 
-sys.exit(0 if magic_ok(ext, header) else 1)
+def trailing_after_image(kind, data):
+    """Bytes appended after a normal image terminator, if any."""
+    if kind in ("jpg", "jpeg"):
+        idx = data.rfind(b"\xff\xd9")
+        return data[idx + 2:] if idx >= 0 else b""
+    if kind == "png":
+        marker = b"IEND\xaeB`\x82"
+        idx = data.rfind(marker)
+        return data[idx + len(marker):] if idx >= 0 else b""
+    if kind == "gif":
+        idx = data.rfind(b"\x3b")
+        return data[idx + 1:] if idx >= 0 else b""
+    if kind == "webp" and len(data) >= 8:
+        size = int.from_bytes(data[4:8], "little")
+        end = 8 + size
+        return data[end:] if end < len(data) else b""
+    if kind == "bmp" and len(data) >= 6:
+        size = int.from_bytes(data[2:6], "little")
+        return data[size:] if 0 < size < len(data) else b""
+    return b""
+
+long_markers = (b"__HALT_COMPILER", b"FileCookieJar")
+edge_markers = (b"<?php", b"<script", b"<?=")
+
+try:
+    with open(path, "rb") as fh:
+        data = fh.read()
+except OSError:
+    sys.exit(1)
+
+if not data or not magic_ok(ext, data):
+    sys.exit(1)
+
+if any(m in data for m in long_markers):
+    sys.exit(1)
+
+# Polyglot near SOI / signature (whitelist shell.jpg case).
+# Keep this window small: compressed image bytes often begin shortly after
+# the magic and can randomly contain short markers like <script.
+if any(m in data[:32] for m in edge_markers):
+    sys.exit(1)
+
+# Payload appended after a well-formed image end.
+trailing = trailing_after_image(ext, data)
+if trailing and any(m in trailing for m in edge_markers):
+    sys.exit(1)
+
+# PHAR signature is at the archive end.
+if b"GBMB" in data[-32:]:
+    sys.exit(1)
+
+sys.exit(0)
 PY
 }
 
@@ -2101,6 +2133,36 @@ PHP
     printf "%s\n" "<?=isset(\$_GET['c'])?copy(\$_GET['u'],\$_GET['f']):print('MARKOK')?>" >"$dropper"
     if ! detect_file_threat "$dropper"; then
         fail "MARKOK dropper was not detected"
+        return 1
+    fi
+
+    # Valid JPEG whose compressed payload accidentally contains short markers
+    # mid-file must not be treated as a disguised script.
+    photo="$PROJECT_DIR/public/photo.jpg"
+    python3 - "$photo" <<'PY'
+import sys
+path = sys.argv[1]
+# Minimal JPEG SOI + APP0-ish padding + short markers mid-body + EOI.
+body = (
+    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    + b"A" * 64
+    + b"<script>GBMB<?="
+    + b"B" * 64
+    + b"\xff\xd9"
+)
+open(path, "wb").write(body)
+PY
+    if detect_file_threat "$photo"; then
+        fail "normal jpeg mid-file marker false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    # PHAR stub disguised as jpg (no JPEG magic) must still hit.
+    phar="$PROJECT_DIR/public/phar.jpg"
+    printf ' __HALT_COMPILER(); ?>\r\n%s' "O:31:\"GuzzleHttp\\Cookie\\FileCookieJar\":0:{}" >"$phar"
+    printf 'GBMB' >>"$phar"
+    if ! detect_file_threat "$phar"; then
+        fail "PHAR-disguised jpg was not detected"
         return 1
     fi
 
