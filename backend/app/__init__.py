@@ -73,6 +73,15 @@ def _ensure_schema():
                 db.session.execute(text(statement))
             if statements:
                 db.session.commit()
+        if insp.has_table("scan_jobs"):
+            job_cols = {c["name"] for c in insp.get_columns("scan_jobs")}
+            if "kind" not in job_cols:
+                db.session.execute(
+                    text(
+                        "ALTER TABLE scan_jobs ADD COLUMN kind VARCHAR(20) DEFAULT 'content'"
+                    )
+                )
+                db.session.commit()
         if insp.has_table("monitor_events"):
             event_cols = {c["name"] for c in insp.get_columns("monitor_events")}
             if "incident_id" not in event_cols:

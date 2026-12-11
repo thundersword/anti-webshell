@@ -39,6 +39,96 @@ def _conf_value(text: str, key: str) -> str:
     return ""
 
 
+_PUBLIC_PHP_EXTS = frozenset({"php", "php3", "php4", "php5", "phtml", "pht", "phps"})
+_NOISY_DIR_NAMES = frozenset(
+    {
+        ".git",
+        ".svn",
+        ".hg",
+        ".idea",
+        "node_modules",
+        ".venv",
+        "__pycache__",
+        "vendor",
+        "runtime",
+        "Runtime",
+    }
+)
+_PUBLIC_PHP_LIMIT = 2000
+
+
+def _watch_roots(conf_text: str) -> List[str]:
+    project = _conf_value(conf_text, "PROJECT_DIR")
+    watch_file = _conf_value(conf_text, "WATCH_DIRS_FILE")
+    roots: List[str] = []
+    if watch_file:
+        watch_path = Path(watch_file)
+        if watch_path.is_file():
+            for line in watch_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if Path(line).is_dir():
+                    roots.append(line)
+    if not roots and project and Path(project).is_dir():
+        roots.append(project)
+    return roots
+
+
+def _prune_public_walk(parent: str, dirnames: List[str]) -> None:
+    parent_name = Path(parent).name
+    kept = []
+    for name in dirnames:
+        if name in _NOISY_DIR_NAMES:
+            continue
+        if parent_name == "storage" and name in ("framework", "logs"):
+            continue
+        if parent_name == "bootstrap" and name == "cache":
+            continue
+        kept.append(name)
+    dirnames[:] = kept
+
+
+def _collect_public_php(roots: List[str]):
+    scanned = 0
+    findings = []
+    truncated = False
+    seen = set()
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda _err: None):
+            _prune_public_walk(dirpath, dirnames)
+            if "public" not in Path(dirpath).parts:
+                continue
+            for name in filenames:
+                full = Path(dirpath) / name
+                try:
+                    if full.is_symlink() or not full.is_file():
+                        continue
+                except OSError:
+                    continue
+                scanned += 1
+                ext = full.suffix.lower().lstrip(".")
+                if ext not in _PUBLIC_PHP_EXTS:
+                    continue
+                path = str(full)
+                if path in seen:
+                    continue
+                seen.add(path)
+                if len(findings) >= _PUBLIC_PHP_LIMIT:
+                    truncated = True
+                    continue
+                findings.append(
+                    {
+                        "file_path": path,
+                        "rule_id": "public_php",
+                        "severity": "REVIEW",
+                        "detail": "public目录下的PHP文件",
+                    }
+                )
+    findings.sort(key=lambda item: item["file_path"])
+    return scanned, findings, truncated
+
+
 def _backup_key(file_path: str, watch_dirs: List[str], project_dir: str) -> str:
     """Match webshell_monitor.sh backup_key_for_file."""
     best_len = 0
@@ -620,6 +710,32 @@ class LocalSystemdExecutor(Executor):
         )
         return ExecResult(ok=True, data=data)
 
+    def list_public_php(self, site_id: str) -> ExecResult:
+        if not SITE_ID_RE.match(site_id):
+            return ExecResult(ok=False, message="invalid site_id")
+        conf_path = self.config_root / f"{site_id}.conf"
+        if not conf_path.is_file():
+            return ExecResult(ok=False, message="站点配置不存在")
+        try:
+            conf_text = conf_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return ExecResult(ok=False, message=str(exc))
+        roots = _watch_roots(conf_text)
+        if not roots:
+            return ExecResult(ok=False, message="监控目录不存在")
+        scanned, findings, truncated = _collect_public_php(roots)
+        return ExecResult(
+            ok=True,
+            message="结果已截断，仅保留前 2000 个 PHP 文件" if truncated else "ok",
+            data={
+                "files_scanned": scanned,
+                "findings_count": len(findings),
+                "skipped": 0,
+                "findings": findings,
+                "truncated": truncated,
+            },
+        )
+
     def scan_site(self, site_id: str) -> ExecResult:
         if not SITE_ID_RE.match(site_id):
             return ExecResult(ok=False, message="invalid site_id")
@@ -839,6 +955,9 @@ class RemoteAgentExecutor(Executor):
         return self._nyi()
 
     def scan_site(self, site_id: str) -> ExecResult:
+        return self._nyi()
+
+    def list_public_php(self, site_id: str) -> ExecResult:
         return self._nyi()
 
 

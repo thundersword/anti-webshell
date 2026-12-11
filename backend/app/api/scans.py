@@ -26,7 +26,11 @@ def _run_scan_job(app, job_id: int, site_id: str, node_id: str):
         job.started_at = utcnow()
         db.session.commit()
         try:
-            result = get_executor_for_node(node_id).scan_site(site_id)
+            executor = get_executor_for_node(node_id)
+            if (job.kind or "content") == "public_php":
+                result = executor.list_public_php(site_id)
+            else:
+                result = executor.scan_site(site_id)
             job = ScanJob.query.get(job_id)
             if not job:
                 return
@@ -64,6 +68,8 @@ def _run_scan_job(app, job_id: int, site_id: str, node_id: str):
             job.findings_count = saved
             job.status = "done"
             job.finished_at = utcnow()
+            if data.get("truncated"):
+                job.error_message = (result.message or "结果已截断")[:2000]
             db.session.commit()
         except Exception as exc:  # noqa: BLE001
             db.session.rollback()
@@ -120,6 +126,11 @@ def start_scan():
     if running:
         return jsonify(error="该站点已有扫描任务在进行中", job=running.to_dict()), 409
 
+    body = request.get_json(silent=True) or {}
+    kind = (body.get("kind") or "content").strip()
+    if kind not in ("content", "public_php"):
+        return jsonify(error="kind 必须是 content 或 public_php"), 400
+
     identity = get_jwt_identity()
     created_by = None
     if identity is not None:
@@ -131,6 +142,7 @@ def start_scan():
     job = ScanJob(
         site_id=site.site_id,
         status="pending",
+        kind=kind,
         created_by=created_by,
     )
     db.session.add(job)

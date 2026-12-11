@@ -140,7 +140,7 @@ GUI 建站时可点「探测框架」，或 CLI 使用对应 profile 名。
 
 ## 图形界面 / 生产部署
 
-仓库 `backend/`（Flask）+ `frontend/`（Vue3）提供登录、站点管理、配置与启停。
+仓库 `backend/`（Flask）+ `frontend/`（Vue3）提供登录、站点管理、配置与启停。站点「扫描」页可以查找 `public/` 下全部 PHP 文件，并手动确认隔离。
 
 生产完整步骤见 [docs/DEPLOY.md](../docs/DEPLOY.md)。
 

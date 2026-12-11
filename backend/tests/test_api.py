@@ -734,3 +734,79 @@ def test_manual_scan_dry_run_flow(client, tmp_path):
     listed = client.get("/api/scans", headers={**headers, "X-Site-Id": "scan1"})
     assert listed.status_code == 200
     assert any(j["id"] == job["id"] for j in listed.get_json())
+
+
+def test_list_public_php_and_manual_quarantine(client, tmp_path):
+    headers = _login(client)
+    project = tmp_path / "pubroot"
+    (project / "public" / "uploads").mkdir(parents=True)
+    (project / "public" / "vendor").mkdir()
+    (project / "app").mkdir()
+    (project / "public" / "index.php").write_text("<?php echo 1;", encoding="utf-8")
+    (project / "public" / "uploads" / "a.PHP").write_text("<?php echo 2;", encoding="utf-8")
+    (project / "public" / "drop.phtml").write_text("<?php echo 3;", encoding="utf-8")
+    (project / "public" / "readme.txt").write_text("hello", encoding="utf-8")
+    (project / "public" / "vendor" / "lib.php").write_text("<?php", encoding="utf-8")
+    (project / "app" / "ok.php").write_text("<?php echo 4;", encoding="utf-8")
+    (project / "public.php").write_text("<?php echo 5;", encoding="utf-8")
+
+    created = client.post(
+        "/api/sites",
+        headers=headers,
+        json={
+            "site_id": "pubphp",
+            "name": "PubPHP",
+            "project_dir": str(project),
+            "profile": "plain_php",
+            "start": False,
+        },
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+
+    started = client.post(
+        "/api/scans",
+        headers={**headers, "X-Site-Id": "pubphp"},
+        json={"kind": "public_php"},
+    )
+    assert started.status_code == 201, started.get_data(as_text=True)
+    job = started.get_json()
+    assert job["kind"] == "public_php"
+
+    import time
+
+    detail = None
+    for _ in range(40):
+        resp = client.get(f"/api/scans/{job['id']}", headers={**headers, "X-Site-Id": "pubphp"})
+        assert resp.status_code == 200
+        detail = resp.get_json()
+        if detail["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert detail["status"] == "done", detail
+    paths = {item["file_path"] for item in detail["findings"]}
+    assert str(project / "public" / "index.php") in paths
+    assert str(project / "public" / "uploads" / "a.PHP") in paths
+    assert str(project / "public" / "drop.phtml") in paths
+    assert str(project / "app" / "ok.php") not in paths
+    assert str(project / "public" / "readme.txt") not in paths
+    assert str(project / "public" / "vendor" / "lib.php") not in paths
+    assert str(project / "public.php") not in paths
+    assert all(item["rule_id"] == "public_php" for item in detail["findings"])
+    assert all(item["status"] == "pending" for item in detail["findings"])
+
+    target = next(item for item in detail["findings"] if item["file_path"].endswith("/uploads/a.PHP"))
+    quarantined = client.post(
+        f"/api/scans/findings/{target['id']}/quarantine",
+        headers={**headers, "X-Site-Id": "pubphp"},
+    )
+    assert quarantined.status_code == 200, quarantined.get_data(as_text=True)
+    body = quarantined.get_json()
+    assert body["status"] == "quarantined"
+    assert body["incident_id"]
+
+    rejected = client.post(
+        "/api/scans",
+        headers={**headers, "X-Site-Id": "pubphp"},
+        json={"kind": "nope"},
+    )
+    assert rejected.status_code == 400

@@ -10,12 +10,17 @@
               <el-option label="已隔离" value="quarantined" />
               <el-option label="已忽略" value="dismissed" />
             </el-select>
-            <el-button type="primary" :loading="starting" :disabled="scanRunning" @click="startScan">
+            <el-button :loading="listing" :disabled="scanRunning || starting" @click="startPublicPhp">
+              查找 public PHP
+            </el-button>
+            <el-button type="primary" :loading="starting" :disabled="scanRunning || listing" @click="startScan">
               开始扫描
             </el-button>
           </div>
         </div>
       </template>
+
+      <p class="hint">查找 public PHP 会列出 public 目录下的全部 PHP 文件。确认后才会隔离，不会自动搬走。</p>
 
       <div v-if="currentJob" class="job-status">
         <el-descriptions :column="2" border size="small">
@@ -23,9 +28,18 @@
           <el-descriptions-item label="状态">
             <el-tag :type="jobStatusType(currentJob.status)">{{ jobStatusText(currentJob.status) }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="已扫文件">{{ currentJob.files_scanned || 0 }}</el-descriptions-item>
-          <el-descriptions-item label="命中数">{{ currentJob.findings_count || 0 }}</el-descriptions-item>
-          <el-descriptions-item v-if="currentJob.error_message" label="错误" :span="2">
+          <el-descriptions-item label="类型">{{ jobKindText(currentJob.kind) }}</el-descriptions-item>
+          <el-descriptions-item :label="currentJob.kind === 'public_php' ? 'public 内文件' : '已扫文件'">
+            {{ currentJob.files_scanned || 0 }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="currentJob.kind === 'public_php' ? 'PHP 文件' : '命中数'">
+            {{ currentJob.findings_count || 0 }}
+          </el-descriptions-item>
+          <el-descriptions-item
+            v-if="currentJob.error_message"
+            :label="currentJob.status === 'failed' ? '错误' : '提示'"
+            :span="2"
+          >
             {{ currentJob.error_message }}
           </el-descriptions-item>
         </el-descriptions>
@@ -62,7 +76,9 @@
         <el-table-column prop="rule_id" label="规则" width="180" show-overflow-tooltip />
         <el-table-column prop="severity" label="级别" width="100">
           <template #default="{ row }">
-            <el-tag type="danger">{{ row.severity }}</el-tag>
+            <el-tag :type="row.severity === 'CRITICAL' ? 'danger' : 'warning'">
+              {{ severityText(row.severity) }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="detail" label="说明" min-width="160" show-overflow-tooltip />
@@ -97,6 +113,7 @@ export default {
     const findings = ref([])
     const loading = ref(false)
     const starting = ref(false)
+    const listing = ref(false)
     const acting = ref(false)
     const statusFilter = ref('pending')
     const selectedIds = ref([])
@@ -109,6 +126,10 @@ export default {
 
     const jobStatusText = (status) =>
       ({ pending: '排队中', running: '扫描中', done: '已完成', failed: '失败' }[status] || status)
+
+    const jobKindText = (kind) => (kind === 'public_php' ? 'public PHP' : '特征扫描')
+
+    const severityText = (severity) => (severity === 'REVIEW' ? '待确认' : severity)
 
     const jobStatusType = (status) =>
       ({ pending: 'info', running: 'warning', done: 'success', failed: 'danger' }[status] || 'info')
@@ -173,22 +194,41 @@ export default {
       }
     }
 
+    const beginJob = async (payload, pendingMessage) => {
+      const job = await api.post('/scans', payload, { timeout: 30000 })
+      currentJob.value = job
+      findings.value = []
+      ElMessage.success(pendingMessage)
+      startPoll(job.id)
+      await loadJobDetail(job.id)
+    }
+
+    const onStartError = async (err) => {
+      if (err?.response?.status === 409 && err.response.data?.job) {
+        currentJob.value = err.response.data.job
+        await loadJobDetail(err.response.data.job.id)
+      }
+    }
+
     const startScan = async () => {
       starting.value = true
       try {
-        const job = await api.post('/scans', {}, { timeout: 30000 })
-        currentJob.value = job
-        findings.value = []
-        ElMessage.success('已开始扫描')
-        startPoll(job.id)
-        await loadJobDetail(job.id)
+        await beginJob({}, '已开始扫描')
       } catch (err) {
-        if (err?.response?.status === 409 && err.response.data?.job) {
-          currentJob.value = err.response.data.job
-          await loadJobDetail(err.response.data.job.id)
-        }
+        await onStartError(err)
       } finally {
         starting.value = false
+      }
+    }
+
+    const startPublicPhp = async () => {
+      listing.value = true
+      try {
+        await beginJob({ kind: 'public_php' }, '已开始查找 public 下的 PHP')
+      } catch (err) {
+        await onStartError(err)
+      } finally {
+        listing.value = false
       }
     }
 
@@ -278,16 +318,20 @@ export default {
       findings,
       loading,
       starting,
+      listing,
       acting,
       statusFilter,
       selectedIds,
       scanRunning,
       jobStatusText,
+      jobKindText,
+      severityText,
       jobStatusType,
       findingStatusText,
       findingStatusType,
       rowSelectable,
       startScan,
+      startPublicPhp,
       onSelectionChange,
       batchAction,
       singleAction
@@ -307,6 +351,12 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.hint {
+  margin: 0 0 12px;
+  color: #909399;
+  font-size: 13px;
 }
 .job-status {
   margin-bottom: 12px;

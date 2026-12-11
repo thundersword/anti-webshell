@@ -86,3 +86,8 @@ class Executor(ABC):
     def scan_site(self, site_id: str) -> ExecResult:
         """On-demand tree scan; returns findings in data, never quarantines."""
         ...
+
+    @abstractmethod
+    def list_public_php(self, site_id: str) -> ExecResult:
+        """List PHP files under public/ directories. Never quarantines."""
+        ...

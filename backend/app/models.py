@@ -215,6 +215,7 @@ class ScanJob(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     site_id = db.Column(db.String(64), index=True, nullable=False)
     status = db.Column(db.String(20), default="pending", index=True)  # pending|running|done|failed
+    kind = db.Column(db.String(20), default="content", index=True)  # content|public_php
     files_scanned = db.Column(db.Integer, default=0)
     findings_count = db.Column(db.Integer, default=0)
     error_message = db.Column(db.Text)
@@ -232,6 +233,7 @@ class ScanJob(db.Model):
             "id": self.id,
             "site_id": self.site_id,
             "status": self.status,
+            "kind": self.kind or "content",
             "files_scanned": self.files_scanned or 0,
             "findings_count": self.findings_count or 0,
             "error_message": self.error_message,
