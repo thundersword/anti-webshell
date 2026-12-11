@@ -38,6 +38,9 @@ WHITELIST_DIRS=()
 WATCH_DIRS_FILE=""
 WATCH_DIRS=()
 STRICT_QUARANTINE="false"
+# 临时规则：public/ 下新增 PHP 直接隔离。站点 conf 里设为 false 可关闭。
+QUARANTINE_PUBLIC_PHP="true"
+PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-1}"
 INOTIFY_PIDS=()
 INOTIFY_FIFO=""
 PRINT_WATCH_DIRS=0
@@ -46,6 +49,7 @@ SELF_TEST_WHITELIST_TRACK=0
 SELF_TEST_WHITELIST_IMAGE=0
 SELF_TEST_INVESTIGATE=0
 SELF_TEST_CONTENT_FP=0
+SELF_TEST_PUBLIC_PHP=0
 SEND_ALERT_FILE=""
 LOG_ALERT_FILE=""
 INCIDENT_ID=""
@@ -983,6 +987,22 @@ handle_disguise_image() {
     SUPPRESS_INVESTIGATION_ALERT=0
 }
 
+# Temporary rule: a newly created PHP script anywhere under a public/ directory.
+# Extensions: php php3 php4 php5 phtml pht phps. Whitelist does not exempt these.
+is_new_public_php() {
+    local ext
+    [ "${QUARANTINE_PUBLIC_PHP:-true}" = "true" ] || return 1
+    case "$1" in
+        */public/*) ;;
+        *) return 1 ;;
+    esac
+    ext=$(file_extension_of "$1")
+    case "$ext" in
+        php|php3|php4|php5|phtml|pht|phps) return 0 ;;
+    esac
+    return 1
+}
+
 # Track a file that was not quarantined automatically.
 # Arg 2 is 1 to quarantine first. Prints incident=<id> on success.
 manual_investigate() {
@@ -1030,6 +1050,20 @@ handle_create() {
     fi
     if is_noisy_path "$file"; then
         return 0
+    fi
+    if is_new_public_php "$file"; then
+        local reason="临时规则: public目录新增PHP文件"
+        log_message "WARNING" "临时规则命中，public目录新增PHP: $file"
+        sleep "$PUBLIC_PHP_QUARANTINE_DELAY"
+        if [ -f "$file" ]; then
+            if should_send_create_alert "$file"; then
+                quarantine_file "$file" "$reason"
+                mark_create_alert_sent "$file"
+            else
+                quarantine_file "$file" "$reason" "no_alert"
+            fi
+            return 0
+        fi
     fi
     if is_whitelisted "$file"; then
         local img_ext=""
@@ -1833,6 +1867,136 @@ PY
     return 0
 }
 
+run_self_test_public_php() {
+    local tmp shell nested outside text upper off phtml
+    tmp=$(mktemp -d)
+    SITE_ID="pubphp"
+    PROJECT_DIR="$tmp/site"
+    LOG_FILE="$tmp/monitor.log"
+    LOG_RELAXED=1
+    QUARANTINE_DIR="$tmp/quarantine"
+    BACKUP_DIR="$tmp/backup"
+    mkdir -p "$PROJECT_DIR/public/uploads" "$PROJECT_DIR/app" "$QUARANTINE_DIR" "$tmp/incidents"
+    touch "$LOG_FILE"
+    WHITELIST_DIRS=("$PROJECT_DIR/public/uploads")
+    TRACK_WHITELIST="true"
+    STRICT_QUARANTINE="false"
+    QUARANTINE_PUBLIC_PHP="true"
+    PUBLIC_PHP_QUARANTINE_DELAY=0
+    WEBSHELL_INVESTIGATE_DRY_RUN=1
+    WEBSHELL_INCIDENTS_DIR="$tmp/incidents"
+    WEBSHELL_INVESTIGATE_COMMAND_LOG="$tmp/commands.log"
+    WEBSHELL_INVESTIGATE_CONF="$tmp/missing-investigate.conf"
+    : >"$WEBSHELL_INVESTIGATE_COMMAND_LOG"
+    self_test_alerts_log="$tmp/alerts.log"
+    : >"$self_test_alerts_log"
+
+    send_alert() {
+        {
+            echo '---ALERT---'
+            printf '%s\n' "$1"
+        } >>"$self_test_alerts_log"
+    }
+
+    fail() {
+        echo "FAIL: $1" >&2
+        rm -rf "$tmp"
+        return 1
+    }
+
+    shell="$PROJECT_DIR/public/shell.php"
+    printf '<?php echo 1;\n' >"$shell"
+    handle_create "$shell"
+    if [ -f "$shell" ]; then
+        fail "public php was left in place"
+        return 1
+    fi
+    if ! grep -q "隔离原因: 临时规则: public目录新增PHP文件" "$LOG_FILE"; then
+        fail "public php missing quarantine reason"
+        return 1
+    fi
+    if ! grep -q '^---ALERT---' "$self_test_alerts_log"; then
+        fail "public php did not alert"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    nested="$PROJECT_DIR/public/uploads/a.php"
+    printf '<?php echo 2;\n' >"$nested"
+    handle_create "$nested"
+    if [ -f "$nested" ]; then
+        fail "whitelisted public php was left in place"
+        return 1
+    fi
+    if grep -q "白名单新增文件" "$LOG_FILE"; then
+        fail "whitelisted public php took the whitelist track path"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    phtml="$PROJECT_DIR/public/sub/drop.phtml"
+    mkdir -p "$(dirname "$phtml")"
+    printf '<?php echo 9;\n' >"$phtml"
+    handle_create "$phtml"
+    if [ -f "$phtml" ]; then
+        fail "public phtml was left in place"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    text="$PROJECT_DIR/public/readme.txt"
+    printf 'hello\n' >"$text"
+    handle_create "$text"
+    if [ ! -f "$text" ]; then
+        fail "public txt was quarantined"
+        return 1
+    fi
+    if grep -q "临时规则命中" "$LOG_FILE"; then
+        fail "public txt hit the php rule"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    upper="$PROJECT_DIR/public/Shell.PHP"
+    printf '<?php echo 4;\n' >"$upper"
+    handle_create "$upper"
+    if [ -f "$upper" ]; then
+        fail "public PHP (upper ext) was left in place"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    outside="$PROJECT_DIR/app/ok.php"
+    printf '<?php echo 3;\n' >"$outside"
+    handle_create "$outside"
+    if [ ! -f "$outside" ]; then
+        fail "php outside public was quarantined"
+        return 1
+    fi
+    if grep -q "临时规则命中" "$LOG_FILE"; then
+        fail "php outside public hit the public rule"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    QUARANTINE_PUBLIC_PHP="false"
+    off="$PROJECT_DIR/public/off.php"
+    printf '<?php echo 5;\n' >"$off"
+    handle_create "$off"
+    if [ ! -f "$off" ]; then
+        fail "rule off still quarantined public php"
+        return 1
+    fi
+    if grep -q "临时规则命中" "$LOG_FILE"; then
+        fail "rule off still logged a hit"
+        return 1
+    fi
+
+    rm -rf "$tmp"
+    echo "OK"
+    return 0
+}
+
 anchor_for() {
     python3 - "$1" "$2" << 'PY'
 import json
@@ -2306,6 +2470,7 @@ Webshell监控脚本（多站点）
   $0 --self-test-whitelist-image  白名单图片放行与伪装隔离自检（供 scripts/tests 使用）
   $0 --self-test-investigate     隔离后入侵分析启动自检（供 scripts/tests 使用）
   $0 --self-test-content-fp      前端库/SPA 误报抑制自检（供 scripts/tests 使用）
+  $0 --self-test-public-php      public目录新增PHP直接隔离自检（供 scripts/tests 使用）
 
 配置目录: $CONFIG_ROOT/<site_id>.conf
 systemd:  systemctl start webshell-monitor@<site_id>
@@ -2407,6 +2572,10 @@ while [[ $# -gt 0 ]]; do
             SELF_TEST_CONTENT_FP=1
             shift
             ;;
+        --self-test-public-php)
+            SELF_TEST_PUBLIC_PHP=1
+            shift
+            ;;
         --prepare-config-write)
             ACTION="prepare-config-write"
             CONFIG_WRITE_PATH="$2"
@@ -2481,6 +2650,12 @@ fi
 if [ "${SELF_TEST_CONTENT_FP:-0}" = "1" ]; then
     set +e
     run_self_test_content_fp
+    exit $?
+fi
+
+if [ "${SELF_TEST_PUBLIC_PHP:-0}" = "1" ]; then
+    set +e
+    run_self_test_public_php
     exit $?
 fi
 

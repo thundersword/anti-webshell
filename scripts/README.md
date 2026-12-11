@@ -130,6 +130,8 @@ sudo /opt/webshell_monitor/webshell_monitor.sh --site blog --unlock
 
 **新增文件告警**：非白名单目录下新建文件会记 WARNING 日志并走告警渠道；白名单内新增完全静默（不记日志、不告警）。同一文件 60 秒内外发告警去重。
 
+**临时规则**：`public/` 下新建或移入的 PHP（`php` `php3` `php4` `php5` `phtml` `pht` `phps`）直接隔离，不等内容特征，白名单也不豁免。只作用于新增，已有文件被修改仍走原来的关键文件恢复。站点 conf 写 `QUARANTINE_PUBLIC_PHP="false"` 后重启该站监控即可关闭。
+
 GUI 建站时可点「探测框架」，或 CLI 使用对应 profile 名。
 
 ## 从旧版迁移
