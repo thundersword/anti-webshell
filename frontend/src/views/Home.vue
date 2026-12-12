@@ -69,7 +69,24 @@
           <span class="self-guard-label">锁定</span>
           <span class="self-guard-value" :title="lockSummaryFull">{{ lockSummary }}</span>
         </div>
-        <p class="self-guard-hint">关闭自保请在服务器执行 manage_sites.sh disable-self</p>
+        <div class="self-guard-actions">
+          <el-button
+            :loading="deployBusy === 'unlock'"
+            :disabled="!!deployBusy"
+            @click="unlockSelf"
+          >
+            发版前解锁
+          </el-button>
+          <el-button
+            type="primary"
+            :loading="deployBusy === 'finish'"
+            :disabled="!!deployBusy"
+            @click="finishDeploy"
+          >
+            发版后收尾
+          </el-button>
+        </div>
+        <p class="self-guard-hint">关闭自保请在服务器执行 manage_sites.sh disable-self。收尾前请先完成 git pull / 前端 rsync。</p>
       </div>
     </el-card>
 
@@ -87,6 +104,7 @@
 
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api/index.js'
 
 export default {
@@ -101,6 +119,7 @@ export default {
     
     const selfGuardLoading = ref(false)
     const selfGuard = ref(null)
+    const deployBusy = ref('')
 
     const truncateText = (text, max = 96) => {
       if (!text) return '—'
@@ -153,6 +172,62 @@ export default {
         selfGuardLoading.value = false
       }
     }
+
+    const unlockSelf = async () => {
+      try {
+        await ElMessageBox.confirm(
+          '将解锁控制面自保关键文件并进入发版放行，确认继续？',
+          '发版前解锁',
+          { type: 'warning', confirmButtonText: '解锁', cancelButtonText: '取消' }
+        )
+      } catch {
+        return
+      }
+      deployBusy.value = 'unlock'
+      try {
+        await api.post('/self-guard/unlock', null, { timeout: 60000 })
+        ElMessage.success('已解锁，可以更新代码')
+        await loadSelfGuard()
+      } catch (error) {
+        console.error(error)
+      } finally {
+        deployBusy.value = ''
+      }
+    }
+
+    const finishDeploy = async () => {
+      try {
+        await ElMessageBox.confirm(
+          '将执行引擎 install、ensure-self、重启监控、加锁，并延迟重启 API。请确认代码与前端已更新到本机。',
+          '发版后收尾',
+          { type: 'warning', confirmButtonText: '开始收尾', cancelButtonText: '取消' }
+        )
+      } catch {
+        return
+      }
+      deployBusy.value = 'finish'
+      try {
+        const data = await api.post('/self-guard/finish-deploy', null, { timeout: 180000 })
+        const failed = (data.steps || []).find((s) => !s.ok)
+        if (failed) {
+          ElMessage.error(`步骤失败: ${failed.name}`)
+        } else {
+          ElMessage.success('收尾完成，API 即将重启')
+        }
+        await loadSelfGuard()
+      } catch (error) {
+        const steps = error?.response?.data?.steps
+        if (Array.isArray(steps)) {
+          const failed = steps.find((s) => !s.ok) || steps[steps.length - 1]
+          if (failed?.name) {
+            ElMessage.error(`收尾失败于: ${failed.name}`)
+          }
+        }
+        console.error(error)
+      } finally {
+        deployBusy.value = ''
+      }
+    }
     
     let pollTimer = null
 
@@ -182,7 +257,10 @@ export default {
       watchSummary,
       watchSummaryFull,
       lockSummary,
-      lockSummaryFull
+      lockSummaryFull,
+      deployBusy,
+      unlockSelf,
+      finishDeploy
     }
   }
 }
@@ -278,6 +356,13 @@ export default {
 .self-guard-value {
   flex: 1;
   word-break: break-all;
+}
+
+.self-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .self-guard-hint {
