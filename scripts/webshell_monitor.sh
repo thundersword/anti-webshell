@@ -1381,12 +1381,17 @@ accept_config_write() {
 }
 
 release_flag_path() {
-    printf '%s\n' "${WEBSHELL_RELEASE_FLAG:-/run/webshell-monitor/release-controlplane}"
+    if [ -n "${WEBSHELL_RELEASE_FLAG:-}" ]; then
+        printf '%s\n' "$WEBSHELL_RELEASE_FLAG"
+        return 0
+    fi
+    local site="${SITE_ID:-unknown}"
+    printf '%s\n' "/run/webshell-monitor/release-${site}"
 }
 
 release_in_progress() {
     local flag
-    [ "${SITE_ID:-}" = "controlplane" ] || return 1
+    [ -n "${SITE_ID:-}" ] || return 1
     flag=$(release_flag_path)
     [ -f "$flag" ]
 }
@@ -1396,7 +1401,7 @@ begin_release() {
     flag=$(release_flag_path)
     mkdir -p "$(dirname "$flag")"
     printf '%s\n' "release" > "$flag"
-    log_message "INFO" "发版放行已开启，锁定前不隔离控制面文件"
+    log_message "INFO" "发版放行已开启，锁定前不自动恢复/隔离关键变更 [$SITE_ID]"
 }
 
 end_release() {
@@ -2591,6 +2596,7 @@ Webshell监控脚本（多站点）
   $0 --self-test-investigate     隔离后入侵分析启动自检（供 scripts/tests 使用）
   $0 --self-test-content-fp      前端库/SPA 误报抑制自检（供 scripts/tests 使用）
   $0 --self-test-public-php      public目录新增PHP直接隔离自检（供 scripts/tests 使用）
+  $0 --site <id> --self-test-release-modify <路径>  发版放行下模拟关键文件修改（供 scripts/tests 使用）
 
 配置目录: $CONFIG_ROOT/<site_id>.conf
 systemd:  systemctl start webshell-monitor@<site_id>
@@ -2695,6 +2701,11 @@ while [[ $# -gt 0 ]]; do
         --self-test-public-php)
             SELF_TEST_PUBLIC_PHP=1
             shift
+            ;;
+        --self-test-release-modify)
+            ACTION="self-test-release-modify"
+            RESTORE_PATH="${2:-}"
+            shift 2
             ;;
         --prepare-config-write)
             ACTION="prepare-config-write"
@@ -2871,6 +2882,15 @@ case "$ACTION" in
         else
             echo enforce
         fi
+        ;;
+    self-test-release-modify)
+        if [ -z "$RESTORE_PATH" ]; then
+            echo "错误: 请指定文件路径" >&2
+            exit 1
+        fi
+        LOG_RELAXED=1
+        send_alert() { :; }
+        handle_modify "$RESTORE_PATH"
         ;;
     run)
         main

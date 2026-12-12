@@ -195,6 +195,41 @@ def test_lock_dry_run(client, tmp_path):
     assert body["message"] == "locked"
 
 
+def test_unlock_sets_release_flag(tmp_path, monkeypatch):
+    """UI unlock must enable release mode so AUTO_RESTORE does not fight deploys."""
+    from app.executor.local import LocalSystemdExecutor
+
+    config_root = tmp_path / "sites"
+    config_root.mkdir()
+    project = tmp_path / "web"
+    project.mkdir()
+    index = project / "index.php"
+    index.write_text("<?php\n", encoding="utf-8")
+    (config_root / "blog.critical").write_text(str(index) + "\n", encoding="utf-8")
+    (config_root / "blog.conf").write_text(
+        f'SITE_ID="blog"\nPROJECT_DIR="{project}"\n',
+        encoding="utf-8",
+    )
+    release_flag = tmp_path / "release-blog"
+    monkeypatch.setenv("WEBSHELL_RELEASE_FLAG", str(release_flag))
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    exe = LocalSystemdExecutor(
+        install_dir=str(scripts),
+        config_root=str(config_root),
+        dry_run=False,
+    )
+
+    unlocked = exe.apply_file_lock("blog", lock=False)
+    assert unlocked.ok, unlocked.message
+    assert release_flag.is_file()
+    assert unlocked.data.get("release") is True
+
+    locked = exe.apply_file_lock("blog", lock=True)
+    assert locked.ok, locked.message
+    assert not release_flag.exists()
+    assert locked.data.get("release") is False
+
+
 def _create_plain_site(client, headers, project, site_id):
     project.mkdir()
     created = client.post("/api/sites", headers=headers, json={

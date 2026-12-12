@@ -500,6 +500,24 @@ class LocalSystemdExecutor(Executor):
                 paths.append(line)
         return paths
 
+    def _release_flag_path(self, site_id: str) -> Path:
+        override = os.environ.get("WEBSHELL_RELEASE_FLAG")
+        if override:
+            return Path(override)
+        return Path("/run/webshell-monitor") / f"release-{site_id}"
+
+    def _set_release_mode(self, site_id: str, enabled: bool) -> None:
+        """Toggle deploy release flag so the running monitor skips AUTO_RESTORE."""
+        flag = self._release_flag_path(site_id)
+        if enabled:
+            flag.parent.mkdir(parents=True, exist_ok=True)
+            flag.write_text("release\n", encoding="utf-8")
+            return
+        try:
+            flag.unlink()
+        except FileNotFoundError:
+            pass
+
     def apply_file_lock(self, site_id: str, lock: bool = True) -> ExecResult:
         """Lock/unlock critical files with chattr, without relying on monitor CLI."""
         paths = self._critical_file_list(site_id)
@@ -508,6 +526,7 @@ class LocalSystemdExecutor(Executor):
                 ok=False,
                 message="未找到关键文件列表，请先保存/同步站点配置",
             )
+        release = not lock
         if self.dry_run:
             lines = [f"[dry-run] {'锁定' if lock else '解锁'} {p}" for p in paths]
             text = "\n".join(lines) + "\n"
@@ -515,55 +534,101 @@ class LocalSystemdExecutor(Executor):
                 ok=True,
                 message="dry-run",
                 stdout=text,
-                data={"locked": lock, "site_id": site_id, "files": paths},
+                data={
+                    "locked": lock,
+                    "release": release,
+                    "site_id": site_id,
+                    "files": paths,
+                },
             )
+        # Match monitor CLI: unlock → begin_release then chattr -i;
+        # lock → refresh backups, chattr +i, then end_release.
+        if release:
+            self._set_release_mode(site_id, enabled=True)
+        else:
+            script = self.install_dir / "webshell_monitor.sh"
+            if script.is_file():
+                env = os.environ.copy()
+                env["WEBSHELL_CONFIG_ROOT"] = str(self.config_root)
+                try:
+                    subprocess.run(
+                        [str(script), "--site", site_id, "--backup"],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        check=False,
+                        env=env,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+
         chattr = shutil.which("chattr")
-        if not chattr:
-            return ExecResult(
-                ok=False,
-                message="未找到 chattr，请安装 e2fsprogs，并以 root 运行 API",
-            )
-        flag = "+i" if lock else "-i"
         ok_n = 0
         fail_n = 0
         lines = []
-        for path in paths:
-            p = Path(path)
-            if not p.is_file():
-                lines.append(f"跳过（不存在） {path}")
-                continue
-            try:
-                proc = subprocess.run(
-                    [chattr, flag, str(p)],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=False,
-                )
-            except Exception as exc:  # noqa: BLE001
-                fail_n += 1
-                lines.append(f"失败  {path}  {exc}")
-                continue
-            if proc.returncode == 0:
-                ok_n += 1
-                lines.append(f"{'已锁定' if lock else '已解锁'}  {path}")
-            else:
-                fail_n += 1
-                err = (proc.stderr or proc.stdout or "").strip()
-                lines.append(f"失败  {path}  {err}")
+        if not chattr:
+            lines.append("跳过 chattr（未安装 e2fsprogs）")
+        else:
+            flag = "+i" if lock else "-i"
+            for path in paths:
+                p = Path(path)
+                if not p.is_file():
+                    lines.append(f"跳过（不存在） {path}")
+                    continue
+                try:
+                    proc = subprocess.run(
+                        [chattr, flag, str(p)],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    fail_n += 1
+                    lines.append(f"失败  {path}  {exc}")
+                    continue
+                if proc.returncode == 0:
+                    ok_n += 1
+                    lines.append(f"{'已锁定' if lock else '已解锁'}  {path}")
+                else:
+                    fail_n += 1
+                    err = (proc.stderr or proc.stdout or "").strip()
+                    lines.append(f"失败  {path}  {err}")
+
+        if not release:
+            self._set_release_mode(site_id, enabled=False)
+
         text = "\n".join(lines) + "\n"
-        if ok_n == 0:
+        # Unlock still succeeds with release mode even if every chattr -i fails.
+        if lock and chattr and ok_n == 0 and fail_n > 0:
             return ExecResult(
                 ok=False,
                 message="没有文件锁定成功（需 root，且磁盘支持 immutable）",
                 stdout=text,
                 stderr=text,
+                data={
+                    "locked": lock,
+                    "release": release,
+                    "ok": ok_n,
+                    "fail": fail_n,
+                    "site_id": site_id,
+                },
             )
         return ExecResult(
             ok=True,
-            message=f"成功 {ok_n}，失败 {fail_n}",
+            message=(
+                f"成功 {ok_n}，失败 {fail_n}"
+                if chattr
+                else "已切换发版放行（本机无 chattr，跳过 immutable）"
+            ),
             stdout=text,
-            data={"locked": lock, "ok": ok_n, "fail": fail_n, "site_id": site_id},
+            data={
+                "locked": lock,
+                "release": release,
+                "ok": ok_n,
+                "fail": fail_n,
+                "site_id": site_id,
+            },
         )
 
     def lock_status(self, site_id: str) -> ExecResult:
