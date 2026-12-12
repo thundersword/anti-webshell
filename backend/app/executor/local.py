@@ -631,6 +631,73 @@ class LocalSystemdExecutor(Executor):
             },
         )
 
+    def _repo_root(self) -> Path:
+        env = os.environ.get("WEBSHELL_REPO_ROOT")
+        if env:
+            return Path(env)
+        backend_dir = os.environ.get("WEBSHELL_BACKEND_DIR")
+        if backend_dir:
+            return Path(backend_dir).resolve().parent
+        # Dev default: backend/ sibling is repo root
+        return Path(__file__).resolve().parents[2]
+
+    def _repo_manage_sites(self) -> Path:
+        return self._repo_root() / "scripts" / "manage_sites.sh"
+
+    def _installed_manage_sites(self) -> Path:
+        return self.install_dir / "manage_sites.sh"
+
+    def _run_manage(self, script: Path, *args: str, timeout: int = 180) -> ExecResult:
+        if self.dry_run:
+            return ExecResult(
+                ok=True,
+                message="dry-run",
+                stdout=" ".join([str(script), *args]),
+                data={"command": [str(script), *args]},
+            )
+        if not script.is_file():
+            return ExecResult(ok=False, message=f"缺少脚本: {script}")
+        try:
+            proc = subprocess.run(
+                [str(script), *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return ExecResult(ok=False, message=str(exc))
+        ok = proc.returncode == 0
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        return ExecResult(
+            ok=ok,
+            message="ok" if ok else f"exit {proc.returncode}",
+            stdout=proc.stdout or "",
+            stderr=proc.stderr or "",
+            data={"detail": detail},
+        )
+
+    def self_guard_unlock(self) -> ExecResult:
+        script = self._installed_manage_sites()
+        if not script.is_file():
+            script = self._repo_manage_sites()
+        result = self._run_manage(script, "unlock-self")
+        step = {
+            "name": "unlock-self",
+            "ok": result.ok,
+            "detail": (result.data or {}).get("detail")
+            or result.message
+            or result.stdout
+            or "",
+        }
+        return ExecResult(
+            ok=result.ok,
+            message="unlocked" if result.ok else (result.message or "unlock failed"),
+            stdout=result.stdout,
+            stderr=result.stderr,
+            data={"steps": [step]},
+        )
+
     def lock_status(self, site_id: str) -> ExecResult:
         paths = self._critical_file_list(site_id)
         lines = [f"关键文件锁定状态 [site={site_id}]"]

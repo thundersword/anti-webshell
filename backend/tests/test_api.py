@@ -893,3 +893,19 @@ def test_list_public_php_and_manual_quarantine(client, tmp_path):
         json={"kind": "nope"},
     )
     assert rejected.status_code == 400
+
+
+def test_self_guard_unlock_dry_run(tmp_path):
+    from app.executor.local import LocalSystemdExecutor
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    exe = LocalSystemdExecutor(
+        install_dir=str(scripts),
+        config_root=str(tmp_path / "sites"),
+        dry_run=True,
+    )
+    result = exe.self_guard_unlock()
+    assert result.ok
+    steps = (result.data or {}).get("steps") or []
+    assert steps and steps[0]["name"] == "unlock-self"
+    assert steps[0]["ok"] is True
