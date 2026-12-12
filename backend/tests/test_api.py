@@ -909,3 +909,19 @@ def test_self_guard_unlock_dry_run(tmp_path):
     steps = (result.data or {}).get("steps") or []
     assert steps and steps[0]["name"] == "unlock-self"
     assert steps[0]["ok"] is True
+
+
+def test_repo_manage_sites_fallback(monkeypatch, tmp_path):
+    from app.executor.local import LocalSystemdExecutor
+
+    monkeypatch.delenv("WEBSHELL_REPO_ROOT", raising=False)
+    monkeypatch.delenv("WEBSHELL_BACKEND_DIR", raising=False)
+    exe = LocalSystemdExecutor(
+        install_dir=str(tmp_path / "install"),
+        config_root=str(tmp_path / "sites"),
+        dry_run=True,
+    )
+    script = exe._repo_manage_sites()
+    assert script.name == "manage_sites.sh"
+    assert script.exists()
+    assert script.as_posix().endswith("scripts/manage_sites.sh")

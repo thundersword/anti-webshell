@@ -638,8 +638,8 @@ class LocalSystemdExecutor(Executor):
         backend_dir = os.environ.get("WEBSHELL_BACKEND_DIR")
         if backend_dir:
             return Path(backend_dir).resolve().parent
-        # Dev default: backend/ sibling is repo root
-        return Path(__file__).resolve().parents[2]
+        # Dev default: local.py is backend/app/executor/local.py; parents[3] is repo root
+        return Path(__file__).resolve().parents[3]
 
     def _repo_manage_sites(self) -> Path:
         return self._repo_root() / "scripts" / "manage_sites.sh"
