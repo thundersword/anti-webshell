@@ -28,23 +28,18 @@ python run.py
 - `WEBSHELL_INSTALL_DIR=/opt/webshell_monitor`
 - API 需能写 `/etc/webshell-monitor/sites` 并调用 `systemctl`
 
+发版（控制面自保已启用时）推荐 GUI：
+
+1. 首页「控制面自保」→ **发版前解锁**
+2. 服务器上 `git pull`、后端依赖、前端 `build` + `rsync`（仍手工）
+3. 首页 → **发版后收尾**（install / ensure-self / 重启监控 / lock / 延迟重启 API）
+
+等价 CLI 见 [docs/DEPLOY.md](../docs/DEPLOY.md)。
+
 ```bash
-sudo systemctl restart webshell-api #重启api
-cd scripts && sudo ./manage_sites.sh install #引擎更新
-sudo /opt/webshell_monitor/manage_sites.sh ensure-self #启动自保
-sudo systemctl restart 'webshell-monitor@*'
-# 确认自保状态
-sudo systemctl status webshell-monitor@controlplane
-sudo /opt/webshell_monitor/webshell_monitor.sh --site controlplane --lock-status
-
-#发版前解锁
+# CLI 兜底：发版前解锁 / 发版后加锁
 sudo /opt/webshell_monitor/manage_sites.sh unlock-self
-
-#发版后加锁
 sudo /opt/webshell_monitor/manage_sites.sh lock-self
-
-#关闭锁
-sudo /opt/webshell_monitor/manage_sites.sh disable-self
 ```
 
 ## 主要 API

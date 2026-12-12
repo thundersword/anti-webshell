@@ -324,6 +324,9 @@ ls -lh /var/webshell_backup/<id>/
 
 更新代码后（控制面自保已启用时须先解锁，避免 `chattr +i` 阻塞写入）：
 
+也可在登录 GUI 后使用首页「发版前解锁」与「发版后收尾」代替 unlock/install/ensure/lock/重启 API；
+`git pull`、pip、前端 build/rsync 仍须在服务器执行。
+
 ```bash
 sudo /opt/webshell_monitor/manage_sites.sh unlock-self
 
