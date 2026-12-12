@@ -38,3 +38,18 @@ __HALT_COMPILER
 FileCookieJar
 GuzzleHttp\\Cookie\\FileCookieJar
 MARKOK
+
+# 2026-11/12 incident IOC (file-manager UI / Behinder-ish / SEO dropper)
+I LOVE YOU EVERDAY
+website_=bypassOpenBasedir
+website_=guama
+website_=del&p=
+website_=editr
+website_=main&path=
+getBasicsInfo
+php://input
+MOVIEPROXY_VERSION
+MovieProxy_
+copy\s*\(\s*['"]https?://
+ygh-web\.yisenwangluo\.com
+43\.229\.214\.188

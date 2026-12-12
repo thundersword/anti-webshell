@@ -68,8 +68,12 @@ def load_all_profiles() -> dict:
 def profile_rel_defaults(profile: str) -> tuple[list[str], list[str]]:
     all_p = load_all_profiles()
     spec = all_p.get(profile) or all_p.get("thinkphp5") or all_p.get("plain_php") or {}
+    crit = list(spec.get("CRITICAL_REL_PATHS") or ["index.php"])
+    for rel in spec.get("INTEGRITY_REL_PATHS") or []:
+        if rel not in crit:
+            crit.append(rel)
     return (
-        list(spec.get("CRITICAL_REL_PATHS") or ["index.php"]),
+        crit,
         list(spec.get("WHITELIST_REL_DIRS") or []),
     )
 
@@ -118,7 +122,32 @@ def detect_profile(project_dir: str) -> dict:
             "reason": "检测到 thinkphp/base.php 与 application/（ThinkPHP 5.0/5.1）",
             "display_name": "ThinkPHP 5.x",
         }
+    # CRMEB (ThinkPHP 6-based) before generic thinkphp6
     if (root / "app").is_dir() and has("config", "app.php") and not (root / "thinkphp").is_dir():
+        crmeb_hit = False
+        reason_bits = []
+        if (root / "crmeb").is_dir() or (root / "app" / "crmeb").is_dir():
+            crmeb_hit = True
+            reason_bits.append("crmeb/ 目录")
+        if (root / "app" / "adminapi").is_dir():
+            crmeb_hit = True
+            reason_bits.append("app/adminapi")
+        composer = root / "composer.json"
+        if composer.is_file():
+            try:
+                text = composer.read_text(encoding="utf-8", errors="replace").lower()
+            except OSError:
+                text = ""
+            if "crmeb" in text:
+                crmeb_hit = True
+                reason_bits.append("composer.json 含 crmeb")
+        if crmeb_hit:
+            return {
+                "profile": "crmeb",
+                "confidence": "high",
+                "reason": "检测到 CRMEB 特征（" + "、".join(reason_bits) + "）",
+                "display_name": "CRMEB (ThinkPHP 6)",
+            }
         return {
             "profile": "thinkphp6",
             "confidence": "high",

@@ -149,6 +149,12 @@ if [ "$USE_PROFILE_DEFAULTS" -eq 1 ]; then
     for rel in "${CRITICAL_REL_PATHS[@]}"; do
         abs_path "$rel" >> "$CRITICAL_FILE"
     done
+    # Integrity paths share CRITICAL backup/restore; vendor exemption skips them.
+    if declare -p INTEGRITY_REL_PATHS >/dev/null 2>&1; then
+        for rel in "${INTEGRITY_REL_PATHS[@]}"; do
+            abs_path "$rel" >> "$CRITICAL_FILE"
+        done
+    fi
     for rel in "${WHITELIST_REL_DIRS[@]}"; do
         abs_path "$rel" >> "$WHITELIST_FILE"
     done
@@ -187,10 +193,12 @@ ACCESS_LOG="$ACCESS_LOG"
 SITE_HOSTS="$SITE_HOSTS"
 DANGEROUS_EXTENSIONS="${DANGEROUS_EXTENSIONS}"
 INOTIFY_EXCLUDE="${INOTIFY_EXCLUDE}"
+WEB_EXECUTABLE_GLOBS="${WEB_EXECUTABLE_GLOBS:-}"
 CRITICAL_FILES_FILE="$CRITICAL_FILE"
 WHITELIST_DIRS_FILE="$WHITELIST_FILE"
 PHP_RULES_FILE="$RULES_DIR/php_webshell.rules"
 HTML_RULES_FILE="$RULES_DIR/html_malware.rules"
+JS_IOC_RULES_FILE="$RULES_DIR/js_ioc.rules"
 EOF
 
 chmod 640 "$CONF_FILE" "$CRITICAL_FILE" "$WHITELIST_FILE" 2>/dev/null || true

@@ -40,6 +40,47 @@ require_root() {
     fi
 }
 
+# Prefer a Baota/wwwlogs host log when HOST is known; else nginx/apache default.
+guess_access_log() {
+    local probe_root="${1:-/}"
+    local host="${2:-}"
+    local wwwlogs nginx apache candidate
+    wwwlogs="${probe_root%/}/www/wwwlogs"
+    if [ -n "$host" ]; then
+        for candidate in \
+            "$wwwlogs/${host}.log" \
+            "$wwwlogs/${host}-access.log" \
+            "$wwwlogs/access_${host}.log"; do
+            if [ -f "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    if [ -d "$wwwlogs" ]; then
+        # Single unambiguous *.log under wwwlogs
+        local matches=()
+        while IFS= read -r candidate; do
+            matches+=("$candidate")
+        done < <(find "$wwwlogs" -maxdepth 1 -type f -name '*.log' 2>/dev/null | head -n 5)
+        if [ "${#matches[@]}" -eq 1 ]; then
+            printf '%s\n' "${matches[0]}"
+            return 0
+        fi
+    fi
+    nginx="${probe_root%/}/var/log/nginx/access.log"
+    apache="${probe_root%/}/var/log/apache2/access.log"
+    if [ -f "$nginx" ]; then
+        printf '%s\n' "$nginx"
+        return 0
+    fi
+    if [ -f "$apache" ]; then
+        printf '%s\n' "$apache"
+        return 0
+    fi
+    return 1
+}
+
 prepare_investigate_conf() {
     local dest="$1"
     local probe_root="${2:-/}"
@@ -47,13 +88,7 @@ prepare_investigate_conf() {
         return 0
     fi
     local access=""
-    local nginx="${probe_root%/}/var/log/nginx/access.log"
-    local apache="${probe_root%/}/var/log/apache2/access.log"
-    if [ -f "$nginx" ]; then
-        access="$nginx"
-    elif [ -f "$apache" ]; then
-        access="$apache"
-    fi
+    access="$(guess_access_log "$probe_root" "")" || access=""
     mkdir -p "$(dirname "$dest")"
     cat > "$dest" << EOF
 DEFAULT_ACCESS_LOG="$access"
@@ -77,13 +112,16 @@ cmd_install() {
     cp "$SCRIPT_HOME/webshell_investigate.sh" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/webshell_investigate.py" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/alert_digest.sh" "$INSTALL_DIR/"
+    cp "$SCRIPT_HOME/incident_method_hunt.sh" "$INSTALL_DIR/"
     chmod +x "$INSTALL_DIR"/*.sh
     chmod +x "$INSTALL_DIR/sync_audit.sh"
     chmod +x "$INSTALL_DIR/webshell_investigate.sh"
+    chmod +x "$INSTALL_DIR/incident_method_hunt.sh"
 
     mkdir -p "$INSTALL_DIR/profiles" "$INSTALL_DIR/rules"
     cp -a "$SCRIPT_HOME/profiles/." "$INSTALL_DIR/profiles/"
     cp -a "$SCRIPT_HOME/rules/." "$INSTALL_DIR/rules/"
+    mkdir -p /var/log/webshell/cross-site-hunt
 
     if [ -f "$SCRIPT_HOME/systemd/$SERVICE_TEMPLATE" ]; then
         cp "$SCRIPT_HOME/systemd/$SERVICE_TEMPLATE" "/etc/systemd/system/$SERVICE_TEMPLATE"
@@ -149,9 +187,14 @@ EOF
         cp "$SCRIPT_HOME/systemd/webshell-alert-digest.service" /etc/systemd/system/
         cp "$SCRIPT_HOME/systemd/webshell-alert-digest.timer" /etc/systemd/system/
     fi
+    if [ -f "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.service" ]; then
+        cp "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.service" /etc/systemd/system/
+        cp "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.timer" /etc/systemd/system/
+    fi
 
     systemctl daemon-reload
     systemctl enable --now webshell-alert-digest.timer >/dev/null 2>&1 || true
+    systemctl enable --now webshell-cross-site-hunt.timer >/dev/null 2>&1 || true
 
     prepare_investigate_conf /etc/webshell-monitor/investigate.conf /
     if command -v apt-get >/dev/null 2>&1 && ! command -v auditctl >/dev/null 2>&1; then
@@ -188,6 +231,38 @@ cmd_add_site() {
     if [ ! -x "$INSTALL_DIR/render_site_config.sh" ]; then
         print_error "未安装引擎，请先: $0 install"
         exit 1
+    fi
+
+    # If caller did not pass --access-log, try Baota /www/wwwlogs/<host>.log
+    local has_access_log=0
+    local arg host_guess="" access_guess=""
+    for arg in "${extra_args[@]+"${extra_args[@]}"}"; do
+        if [ "$arg" = "--access-log" ] || [[ "$arg" == --access-log=* ]]; then
+            has_access_log=1
+        fi
+        if [ "$arg" = "--site-hosts" ]; then
+            continue
+        fi
+    done
+    local i=0
+    while [ "$i" -lt "${#extra_args[@]}" ]; do
+        if [ "${extra_args[$i]}" = "--site-hosts" ] && [ $((i + 1)) -lt "${#extra_args[@]}" ]; then
+            host_guess="${extra_args[$((i + 1))]}"
+            host_guess="${host_guess%% *}"
+        elif [[ "${extra_args[$i]}" == --site-hosts=* ]]; then
+            host_guess="${extra_args[$i]#--site-hosts=}"
+            host_guess="${host_guess%% *}"
+        fi
+        i=$((i + 1))
+    done
+    if [ "$has_access_log" -eq 0 ]; then
+        [ -n "$host_guess" ] || host_guess="$site_id"
+        if access_guess="$(guess_access_log / "$host_guess")"; then
+            extra_args+=(--access-log "$access_guess")
+            print_msg "探测到访问日志: $access_guess"
+        else
+            print_warning "未配置 ACCESS_LOG，时间线不可用；请设置 --access-log /www/wwwlogs/<host>.log"
+        fi
     fi
 
     PROFILES_DIR="$INSTALL_DIR/profiles" \

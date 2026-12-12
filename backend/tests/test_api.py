@@ -157,6 +157,15 @@ def test_detect_thinkphp_versions(client, tmp_path):
     r = client.get("/api/profiles/detect", headers=headers, query_string={"project_dir": str(tp6)})
     assert r.get_json()["profile"] == "thinkphp6"
 
+    crmeb = tmp_path / "crmeb"
+    (crmeb / "app" / "adminapi").mkdir(parents=True)
+    (crmeb / "config").mkdir()
+    (crmeb / "config" / "app.php").write_text("<?php", encoding="utf-8")
+    (crmeb / "composer.json").write_text('{"name":"crmeb/crmeb"}', encoding="utf-8")
+    r = client.get("/api/profiles/detect", headers=headers, query_string={"project_dir": str(crmeb)})
+    assert r.status_code == 200
+    assert r.get_json()["profile"] == "crmeb"
+
     tp3 = tmp_path / "tp3"
     (tp3 / "ThinkPHP").mkdir(parents=True)
     (tp3 / "ThinkPHP" / "ThinkPHP.php").write_text("<?php", encoding="utf-8")
@@ -434,12 +443,51 @@ def test_site_access_log_roundtrip(client, tmp_path):
         "site_hosts": "blog.example",
     })
     assert created.status_code == 201
-    assert created.get_json()["access_log"] == "/var/log/nginx/blog.log"
-    assert created.get_json()["site_hosts"] == "blog.example"
+    body = created.get_json()
+    assert body["access_log"] == "/var/log/nginx/blog.log"
+    assert body["site_hosts"] == "blog.example"
+    assert body["timeline_available"] is True
     conf = Path(os.environ["WEBSHELL_CONFIG_ROOT"]) / "blog.conf"
     text = conf.read_text(encoding="utf-8")
     assert 'ACCESS_LOG="/var/log/nginx/blog.log"' in text
     assert 'SITE_HOSTS="blog.example"' in text
+
+
+def test_timeline_available_flags(client, tmp_path):
+    headers = _login(client)
+    project = tmp_path / "web"
+    project.mkdir()
+    missing = client.post("/api/sites", headers=headers, json={
+        "site_id": "no-log",
+        "name": "NoLog",
+        "project_dir": str(project),
+        "profile": "plain_php",
+        "start": False,
+    })
+    assert missing.status_code == 201
+    assert missing.get_json()["timeline_available"] is False
+
+    shared = client.post("/api/sites", headers=headers, json={
+        "site_id": "shared-log",
+        "name": "Shared",
+        "project_dir": str(project),
+        "profile": "plain_php",
+        "start": False,
+        "access_log": "/var/log/nginx/access.log",
+    })
+    assert shared.status_code == 201
+    assert shared.get_json()["timeline_available"] is False
+
+    wwwlogs = client.post("/api/sites", headers=headers, json={
+        "site_id": "bt-log",
+        "name": "BT",
+        "project_dir": str(project),
+        "profile": "plain_php",
+        "start": False,
+        "access_log": "/www/wwwlogs/shop.example.com.log",
+    })
+    assert wwwlogs.status_code == 201
+    assert wwwlogs.get_json()["timeline_available"] is True
 
 
 def test_access_log_rejects_relative_path(client, tmp_path):

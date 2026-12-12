@@ -1,0 +1,9 @@
+# High-signal JS redirect / traffic-theft IOC (2026-11/12 incident).
+# Applied to .js even when is_frontend_vendor_asset would skip general rules.
+isfirstvisited
+88ayx\.cc
+od686\.cc
+sjbfa522\.com
+seocx\.net
+location\s*=\s*['"]https?://
+window\.location\s*=\s*['"]https?://

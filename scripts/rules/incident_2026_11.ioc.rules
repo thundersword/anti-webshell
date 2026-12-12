@@ -1,0 +1,32 @@
+# Extra high-signal IOC from 2026-11/12 shhbsh+huchuan incident.
+# Merged into php_webshell.rules / html_malware.rules / js_ioc.rules (2026-12 hardening).
+# Kept as the offline hunt source list for incident_method_hunt.sh.
+
+# File-manager / SEO webshell UI
+I LOVE YOU EVERDAY
+Viv, bebegim
+website_=bypassOpenBasedir
+website_=guama
+website_=del&p=
+website_=editr
+website_=main&path=
+
+# Behinder-ish / encrypted shells
+getBasicsInfo
+php://input
+
+# Remote dropper
+ygh-web\.yisenwangluo\.com
+43\.229\.214\.188
+aaa\.admin
+
+# MovieProxy / SEO hijack loader
+MOVIEPROXY_VERSION
+MovieProxy_
+
+# JS / HTML traffic theft (also useful for html rules / integrity side channel)
+isfirstvisited
+88ayx\.cc
+od686\.cc
+sjbfa522\.com
+seocx\.net

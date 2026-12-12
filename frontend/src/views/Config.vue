@@ -79,7 +79,14 @@
               <span class="hint">真图片只记录；伪装成图片的脚本会隔离；安静时段的汇总早上再发</span>
             </el-form-item>
             <el-form-item label="访问日志">
-              <el-input v-model="protect.access_log" :disabled="!protectLoaded" />
+              <el-input
+                v-model="protect.access_log"
+                :disabled="!protectLoaded"
+                placeholder="/www/wwwlogs/host.example.com.log"
+              />
+              <div v-if="protectLoaded && !protect.access_log" class="timeline-warn">
+                未配置访问日志：时间线不可用
+              </div>
             </el-form-item>
             <el-form-item label="Host">
               <el-input
@@ -87,6 +94,17 @@
                 :disabled="!protectLoaded"
                 placeholder="blog.example www.blog.example"
               />
+              <div
+                v-if="
+                  protectLoaded &&
+                  protect.access_log &&
+                  !protect.site_hosts &&
+                  isGlobalAccessLog(protect.access_log)
+                "
+                class="timeline-warn"
+              >
+                全局共享日志需填写 Host，否则时间线不可用
+              </div>
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :disabled="!protectLoaded" @click="saveProtect">保存</el-button>
@@ -246,6 +264,13 @@ export default {
         lockBusy.value = false
       }
     }
+
+    const isGlobalAccessLog = (path) => {
+      const p = (path || '').trim()
+      if (!p) return false
+      if (p === '/var/log/nginx/access.log' || p === '/var/log/apache2/access.log') return true
+      return p.endsWith('/access.log') && !p.includes('/www/wwwlogs/')
+    }
     
     const reloadSiteScoped = () => {
       if (!currentSiteId.value) return
@@ -273,13 +298,21 @@ export default {
       lockBusy,
       lockStatusText,
       saveProtect,
-      doLock
+      doLock,
+      isGlobalAccessLog
     }
   }
 }
 </script>
 
 <style scoped>
+.timeline-warn {
+  color: #c45656;
+  font-size: 12px;
+  margin-top: 4px;
+  line-height: 1.4;
+}
+
 .card-header {
   display: flex;
   justify-content: space-between;

@@ -9,6 +9,7 @@ awk '/^cmd_install\(\)/,/^cmd_add_site\(\)/' "$ROOT/scripts/manage_sites.sh" \
 
 # shellcheck disable=SC1091
 source /dev/null
+eval "$(sed -n '/^guess_access_log/,/^}/p' "$ROOT/scripts/manage_sites.sh")"
 eval "$(sed -n '/^prepare_investigate_conf/,/^}/p' "$ROOT/scripts/manage_sites.sh")"
 prepare_investigate_conf "$TMP/investigate.conf" "$TMP"
 test -f "$TMP/investigate.conf"

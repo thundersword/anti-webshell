@@ -21,6 +21,12 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="时间线" width="120">
+          <template #default="{ row }">
+            <el-tag v-if="row.timeline_available" type="success" size="small">可用</el-tag>
+            <el-tag v-else type="danger" size="small">不可用</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="220">
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="enterSite(row)">进入</el-button>
@@ -53,10 +59,17 @@
           </el-input>
         </el-form-item>
         <el-form-item label="访问日志">
-          <el-input v-model="form.access_log" />
+          <el-input v-model="form.access_log" placeholder="/www/wwwlogs/blog.example.com.log" />
+          <div v-if="!form.access_log" class="timeline-warn">未配置访问日志：时间线不可用</div>
         </el-form-item>
         <el-form-item label="Host">
           <el-input v-model="form.site_hosts" placeholder="blog.example www.blog.example" />
+          <div
+            v-if="form.access_log && !form.site_hosts && isGlobalAccessLog(form.access_log)"
+            class="timeline-warn"
+          >
+            全局共享日志需填写 Host，否则时间线不可用
+          </div>
         </el-form-item>
         <el-form-item label="框架 Profile">
           <el-select v-model="form.profile" style="width: 100%" filterable>
@@ -210,6 +223,13 @@ export default {
 
     const canDelete = (row) => row.site_id !== 'controlplane'
 
+    const isGlobalAccessLog = (path) => {
+      const p = (path || '').trim()
+      if (!p) return false
+      if (p === '/var/log/nginx/access.log' || p === '/var/log/apache2/access.log') return true
+      return p.endsWith('/access.log') && !p.includes('/www/wwwlogs/')
+    }
+
     const removeSite = async (row) => {
       await ElMessageBox.confirm(`确定删除站点 ${row.site_id}？`, '提示', { type: 'warning' })
       await api.delete(`/sites/${row.site_id}`)
@@ -236,6 +256,7 @@ export default {
       createSite,
       enterSite,
       canDelete,
+      isGlobalAccessLog,
       removeSite
     }
   }
@@ -243,6 +264,12 @@ export default {
 </script>
 
 <style scoped>
+.timeline-warn {
+  color: #c45656;
+  font-size: 12px;
+  margin-top: 4px;
+  line-height: 1.4;
+}
 .card-header {
   display: flex;
   justify-content: space-between;

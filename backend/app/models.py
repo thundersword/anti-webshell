@@ -85,6 +85,27 @@ class Site(db.Model):
         "WhitelistDir", backref="site", cascade="all, delete-orphan", lazy="dynamic"
     )
 
+    @staticmethod
+    def _is_global_shared_access_log(path: str) -> bool:
+        p = (path or "").rstrip("/")
+        if not p:
+            return False
+        if p in ("/var/log/nginx/access.log", "/var/log/apache2/access.log"):
+            return True
+        # Bare access.log under nginx/apache trees (not /www/wwwlogs/<host>.log)
+        if p.endswith("/access.log") and "/www/wwwlogs/" not in p:
+            return True
+        return False
+
+    def timeline_available(self) -> bool:
+        access = (self.access_log or "").strip()
+        if not access:
+            return False
+        hosts = (self.site_hosts or "").strip()
+        if self._is_global_shared_access_log(access) and not hosts:
+            return False
+        return True
+
     def to_dict(self, include_lists=False):
         data = {
             "id": self.id,
@@ -101,6 +122,7 @@ class Site(db.Model):
             "dingtalk_webhook": self.dingtalk_webhook,
             "access_log": self.access_log,
             "site_hosts": self.site_hosts,
+            "timeline_available": self.timeline_available(),
             "enabled": self.enabled,
             "sync_status": self.sync_status,
             "sync_message": self.sync_message,

@@ -1,0 +1,11 @@
+[Unit]
+Description=Cross-site webshell method hunt (MD5/IOC/IP correlation)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/webshell_monitor
+# Reports land under /var/log/webshell/cross-site-hunt/<timestamp>/
+ExecStart=/bin/bash -c 'ts=$(date +%%Y%%m%%d_%%H%%M%%S); exec /opt/webshell_monitor/incident_method_hunt.sh --out /var/log/webshell/cross-site-hunt/$ts'
+Nice=10

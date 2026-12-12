@@ -127,6 +127,17 @@ exclude_rels() {
       echo "-a always,exit -F arch=b32 -F dir=${root} -F perm=wa -k webshell_write"
     done
   done
+  # Log tamper watch (write + delete/attr). key=webshell_log_tamper.
+  # Optional remote copy / chattr +a remain ops procedures — not generated here.
+  log_dirs=(/www/wwwlogs /var/log/nginx /var/log/apache2)
+  for log_dir in "${log_dirs[@]}"; do
+    if [ -d "$log_dir" ]; then
+      # -w … -p wa: writes and deletions under the directory tree
+      echo "-w ${log_dir} -p wa -k webshell_log_tamper"
+    else
+      echo "sync-audit: skip missing log dir: $log_dir" >&2
+    fi
+  done
   if [ "${#local_other_lines[@]}" -gt 0 ]; then
     printf '%s\n' "${local_other_lines[@]}"
   fi

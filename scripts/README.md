@@ -9,7 +9,23 @@
 - 自动隔离与关键文件自动恢复
 - 多渠道告警（邮件、企业微信、钉钉）
 - 多站点：`webshell-monitor@<site_id>`
-- 框架 Profile：ThinkPHP / Laravel / WordPress / plain_php
+- 框架 Profile：ThinkPHP / Laravel / WordPress / plain_php / CRMEB
+
+## 入侵后狩猎（Ubuntu）
+
+真实案例强化建议：[docs/HARDENING_FROM_INCIDENT_2026-12.md](../docs/HARDENING_FROM_INCIDENT_2026-12.md)
+
+在服务器上做跨站 IOC / 日志缺口 / 攻击 IP 关联：
+
+```bash
+sudo bash /opt/webshell_monitor/incident_method_hunt.sh \
+  --wwwroot /www/wwwroot \
+  --logdir /www/wwwlogs \
+  --out /tmp/hunt-$(date +%F)
+# 报告: /tmp/hunt-*/REPORT.md
+```
+
+`manage_sites.sh install` 会安装脚本并启用每日 `webshell-cross-site-hunt.timer`，报告目录：`/var/log/webshell/cross-site-hunt/`。
 
 ## 快速开始
 
@@ -146,7 +162,7 @@ GUI 建站时可点「探测框架」，或 CLI 使用对应 profile 名。
 
 ## 审计规则与升级
 
-`install` 会重启已有的 `webshell-monitor@*`，并且不重写已有站点 conf、关键文件列表和白名单。`/etc/webshell-monitor/investigate.conf` 只在文件不存在时创建。若 `/var/log/nginx/access.log` 或 `/var/log/apache2/access.log` 存在，则写入 `DEFAULT_ACCESS_LOG`。不会自动选用 `/www/wwwlogs/*.log`。全局访问日志为空时，在控制面为该站点填写访问日志。
+`install` 会重启已有的 `webshell-monitor@*`，并且不重写已有站点 conf、关键文件列表和白名单。`/etc/webshell-monitor/investigate.conf` 只在文件不存在时创建；候选顺序为宝塔 `/www/wwwlogs/*.log`（单一明确文件时）→ nginx/apache `access.log`。`add-site` 在未传 `--access-log` 时会按 site_id/host 探测 `/www/wwwlogs/<host>.log`。控制面用 `timeline_available` 标红缺日志站点。`sync_audit` 另为 `/www/wwwlogs`、`/var/log/nginx` 写入 `webshell_log_tamper` 监视。
 
 手工排除或临时停用某个目录时，只编辑 `/etc/webshell-monitor/audit.local.rules`。不要手改 `/etc/audit/rules.d/webshell.rules`。不要在规则里写 `-e 2`。本地文件里的 `never` 规则会排到生成的 `always` 规则之前，其余行仍接在末尾，这样目录排除才会生效。改完后执行：
 

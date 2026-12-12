@@ -26,12 +26,15 @@ AUTO_RESTORE="true"
 LOCK_CRITICAL_FILES="false"
 ACCESS_LOG=""
 SITE_HOSTS=""
-DANGEROUS_EXTENSIONS="php|php3|php4|php5|phtml|pht|phps|sh|py|pl|cgi|asp|aspx|jsp|html|htm|shtml"
+DANGEROUS_EXTENSIONS="php|php3|php4|php5|phtml|pht|phps|sh|py|pl|cgi|asp|aspx|jsp|html|htm|shtml|stml|ini"
 INOTIFY_EXCLUDE='(\.git|\.svn|\.hg|node_modules|/vendor/|/runtime/)'
 CRITICAL_FILES_FILE=""
 WHITELIST_DIRS_FILE=""
 PHP_RULES_FILE="$SCRIPT_HOME/rules/php_webshell.rules"
 HTML_RULES_FILE="$SCRIPT_HOME/rules/html_malware.rules"
+JS_IOC_RULES_FILE="$SCRIPT_HOME/rules/js_ioc.rules"
+# Space-separated globs relative to PROJECT_DIR; ** = directory prefix match.
+WEB_EXECUTABLE_GLOBS=""
 
 CRITICAL_FILES=()
 WHITELIST_DIRS=()
@@ -401,7 +404,7 @@ is_php_rule_target() {
             return 0
             ;;
         # HTML can embed PHP tags / one-liners.
-        html|htm|shtml)
+        html|htm|shtml|stml)
             return 0
             ;;
         # Other server-side script types from the dangerous set.
@@ -413,26 +416,60 @@ is_php_rule_target() {
 }
 
 is_html_rule_target() {
-    local ext
+    local base ext
+    base="${1##*/}"
+    case "$base" in
+        .user.ini|.htaccess) return 0 ;;
+    esac
     ext=$(file_extension_of "$1")
     case "$ext" in
-        html|htm|shtml) return 0 ;;
+        html|htm|shtml|stml|ini) return 0 ;;
+    esac
+    return 1
+}
+
+is_js_rule_target() {
+    local ext
+    ext=$(file_extension_of "$1")
+    [ "$ext" = "js" ]
+}
+
+is_dangerous_dotfile() {
+    local base="${1##*/}"
+    case "$base" in
+        .user.ini|.htaccess) return 0 ;;
     esac
     return 1
 }
 
 # Content-rule match. Sets LAST_HIT_RULE_ID / LAST_HIT_DETAIL. Exit 0 = hit.
-# PHP rules apply only to server-side / HTML targets — never to vue.js / jquery.js.
+# PHP rules apply only to server-side / HTML targets — never to vue.js / jquery.js
+# unless the path is CRITICAL (integrity). JS IOC always runs on .js.
 # HTML rules are high-signal only (see html_malware.rules).
 match_content_rules() {
     local file=$1
     local php_patterns=()
     local html_patterns=()
+    local js_patterns=()
     local pattern
     if [ ! -r "$file" ]; then
         return 1
     fi
-    if is_frontend_vendor_asset "$file"; then
+
+    if is_js_rule_target "$file"; then
+        load_rules_from_file_into "${JS_IOC_RULES_FILE:-$SCRIPT_HOME/rules/js_ioc.rules}" js_patterns
+        for pattern in "${js_patterns[@]}"; do
+            if grep -qiE "$pattern" "$file" 2>/dev/null; then
+                LAST_HIT_RULE_ID="js:$pattern"
+                LAST_HIT_DETAIL="JS跳转/挂马IOC: $pattern"
+                log_message "WARNING" "文件包含JS IOC: $pattern in $file"
+                return 0
+            fi
+        done
+    fi
+
+    # Vendor bundles skip general PHP/HTML rules unless listed as CRITICAL (integrity).
+    if is_frontend_vendor_asset "$file" && ! path_is_critical "$file"; then
         return 1
     fi
 
@@ -987,15 +1024,48 @@ handle_disguise_image() {
     SUPPRESS_INVESTIGATION_ALERT=0
 }
 
-# Temporary rule: a newly created PHP script anywhere under a public/ directory.
-# Extensions: php php3 php4 php5 phtml pht phps. Whitelist does not exempt these.
-is_new_public_php() {
-    local ext
-    [ "${QUARANTINE_PUBLIC_PHP:-true}" = "true" ] || return 1
-    case "$1" in
-        */public/*) ;;
+# True when $1 (absolute path) matches a WEB_EXECUTABLE_GLOBS entry (** = prefix).
+path_matches_web_executable_glob() {
+    local file=$1
+    local rel pattern prefix
+    [ -n "${PROJECT_DIR:-}" ] || return 1
+    case "$file" in
+        "$PROJECT_DIR"/*) rel="${file#"$PROJECT_DIR"/}" ;;
         *) return 1 ;;
     esac
+    for pattern in ${WEB_EXECUTABLE_GLOBS:-}; do
+        [ -n "$pattern" ] || continue
+        case "$pattern" in
+            *\*\*)
+                prefix="${pattern%%/\*\*}"
+                prefix="${prefix%%\*}"
+                prefix="${prefix%/}"
+                case "$rel" in
+                    "$prefix"|"$prefix"/*) return 0 ;;
+                esac
+                ;;
+            *)
+                case "$rel" in
+                    $pattern) return 0 ;;
+                esac
+                ;;
+        esac
+    done
+    return 1
+}
+
+# Temporary rule: newly created PHP under public/ or WEB_EXECUTABLE_GLOBS.
+# Extensions: php php3 php4 php5 phtml pht phps. Whitelist does not exempt these.
+is_new_public_php() {
+    local ext under=0
+    [ "${QUARANTINE_PUBLIC_PHP:-true}" = "true" ] || return 1
+    case "$1" in
+        */public/*) under=1 ;;
+    esac
+    if [ "$under" -eq 0 ] && path_matches_web_executable_glob "$1"; then
+        under=1
+    fi
+    [ "$under" -eq 1 ] || return 1
     ext=$(file_extension_of "$1")
     case "$ext" in
         php|php3|php4|php5|phtml|pht|phps) return 0 ;;
@@ -1102,7 +1172,9 @@ handle_create() {
     fi
 
     local is_dangerous=0
-    if [[ "$file" =~ \.($DANGEROUS_EXTENSIONS)$ ]]; then
+    if is_dangerous_dotfile "$file"; then
+        is_dangerous=1
+    elif [[ "$file" =~ \.($DANGEROUS_EXTENSIONS)$ ]]; then
         is_dangerous=1
     fi
 
@@ -1335,6 +1407,10 @@ end_release() {
 path_is_critical() {
     local file=$1
     local critical_file
+    # bash 3.2 + set -u: empty "${arr[@]}" is unbound
+    if [ "${#CRITICAL_FILES[@]}" -eq 0 ]; then
+        return 1
+    fi
     for critical_file in "${CRITICAL_FILES[@]}"; do
         [ "$critical_file" = "$file" ] && return 0
     done
@@ -1979,6 +2055,19 @@ run_self_test_public_php() {
     fi
 
     : >"$LOG_FILE"
+    # Docroot-style layout: PROJECT_DIR has theme/ without a public/ segment.
+    WEB_EXECUTABLE_GLOBS="theme/** static/**"
+    mkdir -p "$PROJECT_DIR/theme"
+    theme_php="$PROJECT_DIR/theme/123.php"
+    printf '<?php echo 7;\n' >"$theme_php"
+    handle_create "$theme_php"
+    if [ -f "$theme_php" ]; then
+        fail "WEB_EXECUTABLE_GLOBS theme php was left in place"
+        return 1
+    fi
+    WEB_EXECUTABLE_GLOBS=""
+
+    : >"$LOG_FILE"
     QUARANTINE_PUBLIC_PHP="false"
     off="$PROJECT_DIR/public/off.php"
     printf '<?php echo 5;\n' >"$off"
@@ -2226,6 +2315,9 @@ run_self_test_content_fp() {
         return 1
     }
 
+    JS_IOC_RULES_FILE="$SCRIPT_HOME/rules/js_ioc.rules"
+    CRITICAL_FILES=()
+
     jquery="$PROJECT_DIR/static/jquery.min.js"
     printf 'function n(e){return eval(e);}\nvar document={cookie:"a=1"};\natob("YQ==");\n' >"$jquery"
     if detect_file_threat "$jquery"; then
@@ -2233,10 +2325,38 @@ run_self_test_content_fp() {
         return 1
     fi
 
+    jquery_ioc="$PROJECT_DIR/static/jquery-ioc.min.js"
+    printf 'var isfirstvisited=1;location = "https://88ayx.cc/x";\n' >"$jquery_ioc"
+    if ! detect_file_threat "$jquery_ioc"; then
+        fail "jquery IOC redirect was not detected"
+        return 1
+    fi
+
     vue="$PROJECT_DIR/static/vue.js"
     printf 'function callHook(){eval("1");}\nexport default {};\n' >"$vue"
     if detect_file_threat "$vue"; then
         fail "vue.js false positive rule=${LAST_HIT_RULE_ID:-}"
+        return 1
+    fi
+
+    love="$PROJECT_DIR/public/fm.php"
+    printf '<?php /* I LOVE YOU EVERDAY */ website_=bypassOpenBasedir;\n' >"$love"
+    if ! detect_file_threat "$love"; then
+        fail "incident IOC file-manager marker was not detected"
+        return 1
+    fi
+
+    user_ini="$PROJECT_DIR/public/.user.ini"
+    printf 'open_basedir=/\n' >"$user_ini"
+    if ! detect_file_threat "$user_ini"; then
+        fail ".user.ini open_basedir=/ was not detected"
+        return 1
+    fi
+
+    stml="$PROJECT_DIR/public/index.stml"
+    printf '<html>DirectoryIndex index.stml</html>\n' >"$stml"
+    if ! detect_file_threat "$stml"; then
+        fail "stml DirectoryIndex was not detected"
         return 1
     fi
 
