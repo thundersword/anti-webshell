@@ -192,7 +192,7 @@ User=root
 WorkingDirectory=/opt/anti-webshell/backend
 EnvironmentFile=/opt/anti-webshell/backend/.env
 ExecStart=/opt/anti-webshell/backend/.venv/bin/gunicorn \
-  -b 127.0.0.1:5000 -w 2 --timeout 120 run:app
+  -b 127.0.0.1:5000 -w 2 --timeout 300 run:app
 Restart=always
 RestartSec=5
 
@@ -206,6 +206,8 @@ sudo systemctl status webshell-api
 curl -s http://127.0.0.1:5000/api/health
 # 期望: {"status":"ok"}
 ```
+
+GUI「发版后收尾」调用 `POST /api/self-guard/finish-deploy`，可能持续数分钟。使用该按钮时 Gunicorn `--timeout` 须 **≥ 300**，否则 worker 会在收尾完成前被杀掉，界面只能看到超时，锁定状态未知。
 
 ## 6. 构建并部署前端
 
@@ -258,6 +260,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # GUI finish-deploy（/api/self-guard/）需要长读超时；也可单独给该路径一个 location
+        proxy_read_timeout 300s;
     }
 }
 EOF
@@ -326,6 +330,7 @@ ls -lh /var/webshell_backup/<id>/
 
 也可在登录 GUI 后使用首页「发版前解锁」与「发版后收尾」代替 unlock/install/ensure/lock/重启 API；
 `git pull`、pip、前端 build/rsync 仍须在服务器执行。
+GUI 收尾走 `POST /api/self-guard/finish-deploy`：Nginx `location /api/` 设置 `proxy_read_timeout 300s`（或为该路径单独加 location），Gunicorn `--timeout` ≥ 300。代理或浏览器先断开时，锁定状态可能未知，请查看首页锁定状态，必要时执行 `manage_sites.sh lock-self`。
 
 ```bash
 sudo /opt/webshell_monitor/manage_sites.sh unlock-self

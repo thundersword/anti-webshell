@@ -127,6 +127,32 @@ export default {
       return t.length > max ? `${t.slice(0, max)}…` : t
     }
 
+    const detailTail = (value, max = 1500) => {
+      const text = String(value || '').trim()
+      if (!text) return ''
+      return text.length > max ? text.slice(-max) : text
+    }
+
+    const formatStepFailure = (steps, onlyFailed = false) => {
+      if (!Array.isArray(steps) || !steps.length) return ''
+      const usable = steps.filter((s) => s && (s.name || s.detail || s.ok === false))
+      if (!usable.length) return ''
+      const failed = usable.find((s) => s.ok === false)
+      if (!failed && onlyFailed) return ''
+      const target = failed || usable[usable.length - 1]
+      const name = target.name ? String(target.name) : ''
+      const detail = detailTail(target.detail)
+      if (!name && !detail) return ''
+      return detail ? `${name || '步骤'}: ${detail}` : name
+    }
+
+    const alertStepFailure = (title, message) => {
+      ElMessageBox.alert(message, title, {
+        type: 'error',
+        confirmButtonText: '知道了'
+      }).catch(() => {})
+    }
+
     const selfGuardState = computed(() => {
       const raw = (selfGuard.value?.unit_active || 'unknown').toLowerCase()
       if (raw === 'active') return 'active'
@@ -185,13 +211,19 @@ export default {
       }
       deployBusy.value = 'unlock'
       try {
-        await api.post('/self-guard/unlock', null, { timeout: 60000 })
+        await api.post('/self-guard/unlock', null, { skipErrorToast: true, timeout: 180000 })
         ElMessage.success('已解锁，可以更新代码')
-        await loadSelfGuard()
       } catch (error) {
+        const failText = formatStepFailure(error?.response?.data?.steps)
+        if (failText) {
+          alertStepFailure('解锁失败', failText)
+        } else {
+          ElMessage.error(error?.response?.data?.error || '解锁失败')
+        }
         console.error(error)
       } finally {
         deployBusy.value = ''
+        await loadSelfGuard()
       }
     }
 
@@ -207,25 +239,27 @@ export default {
       }
       deployBusy.value = 'finish'
       try {
-        const data = await api.post('/self-guard/finish-deploy', null, { timeout: 180000 })
-        const failed = (data.steps || []).find((s) => !s.ok)
-        if (failed) {
-          ElMessage.error(`步骤失败: ${failed.name}`)
+        const data = await api.post('/self-guard/finish-deploy', null, {
+          skipErrorToast: true,
+          timeout: 300000
+        })
+        const failText = formatStepFailure(data?.steps, true)
+        if (failText) {
+          alertStepFailure('收尾失败', failText)
         } else {
           ElMessage.success('收尾完成，API 即将重启')
         }
-        await loadSelfGuard()
       } catch (error) {
-        const steps = error?.response?.data?.steps
-        if (Array.isArray(steps)) {
-          const failed = steps.find((s) => !s.ok) || steps[steps.length - 1]
-          if (failed?.name) {
-            ElMessage.error(`收尾失败于: ${failed.name}`)
-          }
+        const failText = formatStepFailure(error?.response?.data?.steps)
+        if (failText) {
+          alertStepFailure('收尾失败', failText)
+        } else {
+          ElMessage.error('收尾状态可能未知。请检查锁定状态，必要时执行 manage_sites.sh lock-self')
         }
         console.error(error)
       } finally {
         deployBusy.value = ''
+        await loadSelfGuard()
       }
     }
     

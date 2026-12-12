@@ -634,7 +634,7 @@ class LocalSystemdExecutor(Executor):
     def _repo_root(self) -> Path:
         env = os.environ.get("WEBSHELL_REPO_ROOT")
         if env:
-            return Path(env)
+            return Path(env).resolve()
         backend_dir = os.environ.get("WEBSHELL_BACKEND_DIR")
         if backend_dir:
             return Path(backend_dir).resolve().parent
@@ -713,6 +713,7 @@ class LocalSystemdExecutor(Executor):
                     [
                         systemd_run,
                         f"--on-active={delay_sec}s",
+                        "--timer-property=AccuracySec=100ms",
                         f"--unit={unit}",
                         "systemctl",
                         "restart",
@@ -730,7 +731,13 @@ class LocalSystemdExecutor(Executor):
                         stdout=proc.stdout or "",
                         data={"detail": f"scheduled in {delay_sec}s via systemd-run"},
                     )
-            # Fallback: detach sleep + restart
+                systemd_err = (proc.stderr or "").strip()
+            else:
+                systemd_err = ""
+            # Fallback: detach sleep + restart. Keep systemd-run stderr when it failed.
+            detail = f"scheduled in {delay_sec}s via sleep"
+            if systemd_err:
+                detail = f"{detail}; systemd-run stderr: {systemd_err}"
             subprocess.Popen(
                 ["bash", "-c", f"sleep {delay_sec} && systemctl restart webshell-api"],
                 stdout=subprocess.DEVNULL,
@@ -740,7 +747,7 @@ class LocalSystemdExecutor(Executor):
             return ExecResult(
                 ok=True,
                 message="scheduled",
-                data={"detail": f"scheduled in {delay_sec}s via sleep"},
+                data={"detail": detail},
             )
         except Exception as exc:  # noqa: BLE001
             return ExecResult(ok=False, message=str(exc), data={"detail": str(exc)})
@@ -753,7 +760,8 @@ class LocalSystemdExecutor(Executor):
             steps.append({"name": name, "ok": result.ok, "detail": detail})
             return result.ok
 
-        install = self._run_manage(self._repo_manage_sites(), "install", timeout=300)
+        # Step ceilings: install 180s, ensure/restart/lock 60s. UI client and proxy budget is ~300s.
+        install = self._run_manage(self._repo_manage_sites(), "install", timeout=180)
         if not add("install", install):
             return ExecResult(ok=False, message="install failed", data={"steps": steps})
 
@@ -761,17 +769,17 @@ class LocalSystemdExecutor(Executor):
         if not manage.is_file():
             manage = self._repo_manage_sites()
 
-        ensure = self._run_manage(manage, "ensure-self", "--no-lock", timeout=180)
+        ensure = self._run_manage(manage, "ensure-self", "--no-lock", timeout=60)
         if not add("ensure-self", ensure):
             return ExecResult(ok=False, message="ensure-self failed", data={"steps": steps})
 
         if self.dry_run:
             restart_mon = ExecResult(ok=True, message="dry-run", data={"detail": "dry-run restart monitors"})
         else:
-            # Quote the instance glob so systemd sees it; a bare argv is not expanded.
+            # systemctl expands unit-name globs in argv; subprocess does not invoke a shell.
             restart_mon = self._run(
-                ["bash", "-c", "systemctl restart 'webshell-monitor@*'"],
-                timeout=120,
+                ["systemctl", "restart", "webshell-monitor@*"],
+                timeout=60,
             )
             restart_mon = ExecResult(
                 ok=restart_mon.ok,
@@ -783,7 +791,7 @@ class LocalSystemdExecutor(Executor):
         if not add("restart-monitors", restart_mon):
             return ExecResult(ok=False, message="restart-monitors failed", data={"steps": steps})
 
-        lock = self._run_manage(manage, "lock-self", timeout=180)
+        lock = self._run_manage(manage, "lock-self", timeout=60)
         if not add("lock-self", lock):
             return ExecResult(ok=False, message="lock-self failed", data={"steps": steps})
 
