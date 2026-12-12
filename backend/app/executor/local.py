@@ -698,6 +698,109 @@ class LocalSystemdExecutor(Executor):
             data={"steps": [step]},
         )
 
+    def _schedule_api_restart(self, delay_sec: int = 2) -> ExecResult:
+        if self.dry_run:
+            return ExecResult(
+                ok=True,
+                message="dry-run",
+                data={"detail": f"scheduled in {delay_sec}s"},
+            )
+        unit = f"webshell-api-redeploy-{os.getpid()}"
+        systemd_run = shutil.which("systemd-run")
+        try:
+            if systemd_run:
+                proc = subprocess.run(
+                    [
+                        systemd_run,
+                        f"--on-active={delay_sec}s",
+                        f"--unit={unit}",
+                        "systemctl",
+                        "restart",
+                        "webshell-api",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    return ExecResult(
+                        ok=True,
+                        message="scheduled",
+                        stdout=proc.stdout or "",
+                        data={"detail": f"scheduled in {delay_sec}s via systemd-run"},
+                    )
+            # Fallback: detach sleep + restart
+            subprocess.Popen(
+                ["bash", "-c", f"sleep {delay_sec} && systemctl restart webshell-api"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return ExecResult(
+                ok=True,
+                message="scheduled",
+                data={"detail": f"scheduled in {delay_sec}s via sleep"},
+            )
+        except Exception as exc:  # noqa: BLE001
+            return ExecResult(ok=False, message=str(exc), data={"detail": str(exc)})
+
+    def self_guard_finish_deploy(self) -> ExecResult:
+        steps = []
+
+        def add(name: str, result: ExecResult) -> bool:
+            detail = (result.data or {}).get("detail") or result.message or result.stdout or ""
+            steps.append({"name": name, "ok": result.ok, "detail": detail})
+            return result.ok
+
+        install = self._run_manage(self._repo_manage_sites(), "install", timeout=300)
+        if not add("install", install):
+            return ExecResult(ok=False, message="install failed", data={"steps": steps})
+
+        manage = self._installed_manage_sites()
+        if not manage.is_file():
+            manage = self._repo_manage_sites()
+
+        ensure = self._run_manage(manage, "ensure-self", "--no-lock", timeout=180)
+        if not add("ensure-self", ensure):
+            return ExecResult(ok=False, message="ensure-self failed", data={"steps": steps})
+
+        if self.dry_run:
+            restart_mon = ExecResult(ok=True, message="dry-run", data={"detail": "dry-run restart monitors"})
+        else:
+            # Quote the instance glob so systemd sees it; a bare argv is not expanded.
+            restart_mon = self._run(
+                ["bash", "-c", "systemctl restart 'webshell-monitor@*'"],
+                timeout=120,
+            )
+            restart_mon = ExecResult(
+                ok=restart_mon.ok,
+                message=restart_mon.message,
+                stdout=restart_mon.stdout,
+                stderr=restart_mon.stderr,
+                data={"detail": (restart_mon.stdout or restart_mon.stderr or restart_mon.message)},
+            )
+        if not add("restart-monitors", restart_mon):
+            return ExecResult(ok=False, message="restart-monitors failed", data={"steps": steps})
+
+        lock = self._run_manage(manage, "lock-self", timeout=180)
+        if not add("lock-self", lock):
+            return ExecResult(ok=False, message="lock-self failed", data={"steps": steps})
+
+        sched = self._schedule_api_restart(2)
+        if not add("restart-api", sched):
+            return ExecResult(
+                ok=False,
+                message="restart-api schedule failed",
+                data={"steps": steps},
+            )
+
+        return ExecResult(
+            ok=True,
+            message="finish-deploy ok",
+            data={"steps": steps},
+        )
+
     def lock_status(self, site_id: str) -> ExecResult:
         paths = self._critical_file_list(site_id)
         lines = [f"关键文件锁定状态 [site={site_id}]"]

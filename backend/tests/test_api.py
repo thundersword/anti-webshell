@@ -925,3 +925,47 @@ def test_repo_manage_sites_fallback(monkeypatch, tmp_path):
     assert script.name == "manage_sites.sh"
     assert script.exists()
     assert script.as_posix().endswith("scripts/manage_sites.sh")
+
+
+def test_self_guard_finish_deploy_dry_run_step_order(tmp_path):
+    from app.executor.local import LocalSystemdExecutor
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    exe = LocalSystemdExecutor(
+        install_dir=str(scripts),
+        config_root=str(tmp_path / "sites"),
+        dry_run=True,
+    )
+    result = exe.self_guard_finish_deploy()
+    assert result.ok, result.message
+    names = [s["name"] for s in (result.data or {}).get("steps") or []]
+    assert names == [
+        "install",
+        "ensure-self",
+        "restart-monitors",
+        "lock-self",
+        "restart-api",
+    ]
+    assert all(s["ok"] for s in result.data["steps"])
+
+
+def test_self_guard_finish_deploy_stops_on_install_failure(tmp_path, monkeypatch):
+    from app.executor.base import ExecResult
+    from app.executor.local import LocalSystemdExecutor
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    exe = LocalSystemdExecutor(
+        install_dir=str(scripts),
+        config_root=str(tmp_path / "sites"),
+        dry_run=False,
+    )
+
+    def boom(script, *args, timeout=180):
+        return ExecResult(ok=False, message="install failed", data={"detail": "boom"})
+
+    monkeypatch.setattr(exe, "_run_manage", boom)
+    result = exe.self_guard_finish_deploy()
+    assert not result.ok
+    steps = (result.data or {}).get("steps") or []
+    assert [s["name"] for s in steps] == ["install"]
+    assert steps[0]["ok"] is False
