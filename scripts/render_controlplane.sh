@@ -11,32 +11,60 @@ SCRIPT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROFILES_DIR="${PROFILES_DIR:-$SCRIPT_HOME/profiles}"
 SITE_ID="controlplane"
 
-CONTROLPLANE_ENV="/etc/webshell-monitor/controlplane.env"
-if [ -f "$CONTROLPLANE_ENV" ]; then
+# Optional env file (path itself must not be a hardcoded project layout).
+# Prefer WEBSHELL_CONTROLPLANE_ENV; else <CONFIG_PARENT>/controlplane.env once parent is known.
+CONTROLPLANE_ENV="${WEBSHELL_CONTROLPLANE_ENV:-}"
+if [ -n "$CONTROLPLANE_ENV" ] && [ -f "$CONTROLPLANE_ENV" ]; then
     # shellcheck source=/dev/null
     source "$CONTROLPLANE_ENV"
 fi
 
-WEBSHELL_UI_ROOT="${WEBSHELL_UI_ROOT:-/www/wwwroot/anti-webshell}"
-WEBSHELL_INSTALL_DIR="${WEBSHELL_INSTALL_DIR:-/opt/webshell_monitor}"
-WEBSHELL_BACKEND_DIR="${WEBSHELL_BACKEND_DIR:-/opt/anti-webshell/backend}"
+require_path_var() {
+    local name=$1
+    local value=${2:-}
+    if [ -z "$value" ]; then
+        echo "错误: 未设置 $name（请写入环境变量或 controlplane.env，勿依赖代码内默认路径）" >&2
+        exit 1
+    fi
+}
 
-# Config parent (default /etc/webshell-monitor): prefer WEBSHELL_CONFIG_PARENT;
-# else derive from WEBSHELL_CONFIG_ROOT — basename "sites" → parent is dirname,
-# otherwise treat ROOT as the parent (e.g. /etc/webshell-monitor).
-if [ -n "${WEBSHELL_CONFIG_PARENT:-}" ]; then
-    :
-elif [ -n "${WEBSHELL_CONFIG_ROOT:-}" ]; then
-  _cfg_root="${WEBSHELL_CONFIG_ROOT%/}"
-  if [ "$(basename "$_cfg_root")" = "sites" ]; then
-    WEBSHELL_CONFIG_PARENT="$(dirname "$_cfg_root")"
-  else
-    WEBSHELL_CONFIG_PARENT="$_cfg_root"
-  fi
-else
-  WEBSHELL_CONFIG_PARENT="/etc/webshell-monitor"
+derive_config_parent() {
+    if [ -n "${WEBSHELL_CONFIG_PARENT:-}" ]; then
+        return 0
+    fi
+    if [ -n "${WEBSHELL_CONFIG_ROOT:-}" ]; then
+        local _cfg_root="${WEBSHELL_CONFIG_ROOT%/}"
+        if [ "$(basename "$_cfg_root")" = "sites" ]; then
+            WEBSHELL_CONFIG_PARENT="$(dirname "$_cfg_root")"
+        else
+            WEBSHELL_CONFIG_PARENT="$_cfg_root"
+        fi
+    fi
+}
+
+derive_config_parent
+
+# If explicit env path was not set, load <CONFIG_PARENT>/controlplane.env when parent is known.
+if [ -z "$CONTROLPLANE_ENV" ] && [ -n "${WEBSHELL_CONFIG_PARENT:-}" ]; then
+    CONTROLPLANE_ENV="${WEBSHELL_CONFIG_PARENT}/controlplane.env"
+    if [ -f "$CONTROLPLANE_ENV" ]; then
+        # shellcheck source=/dev/null
+        source "$CONTROLPLANE_ENV"
+        derive_config_parent
+    fi
 fi
-OUTPUT_DIR="${WEBSHELL_CONFIG_PARENT}/sites"
+
+# Engine install dir: env, else this script's directory when webshell_monitor.sh is beside it.
+if [ -z "${WEBSHELL_INSTALL_DIR:-}" ] && [ -x "$SCRIPT_HOME/webshell_monitor.sh" ]; then
+    WEBSHELL_INSTALL_DIR="$SCRIPT_HOME"
+fi
+
+require_path_var WEBSHELL_UI_ROOT "${WEBSHELL_UI_ROOT:-}"
+require_path_var WEBSHELL_INSTALL_DIR "${WEBSHELL_INSTALL_DIR:-}"
+require_path_var WEBSHELL_BACKEND_DIR "${WEBSHELL_BACKEND_DIR:-}"
+require_path_var WEBSHELL_CONFIG_PARENT "${WEBSHELL_CONFIG_PARENT:-}"
+
+OUTPUT_DIR="${WEBSHELL_CONFIG_ROOT:-${WEBSHELL_CONFIG_PARENT}/sites}"
 
 LOG_ROOT="/var/log/webshell"
 QUARANTINE_ROOT="/var/quarantine"
@@ -52,9 +80,11 @@ usage() {
     cat <<'EOF'
 用法: render_controlplane.sh [--output-dir DIR]
 
-环境变量: WEBSHELL_UI_ROOT, WEBSHELL_INSTALL_DIR, WEBSHELL_CONFIG_PARENT
-  或 WEBSHELL_CONFIG_ROOT（sites 目录或其父目录）, WEBSHELL_BACKEND_DIR；
-  告警可选 CONTROLPLANE_ALERT_EMAIL 等。
+必配环境变量（或 controlplane.env）:
+  WEBSHELL_UI_ROOT, WEBSHELL_BACKEND_DIR
+  WEBSHELL_CONFIG_PARENT 或 WEBSHELL_CONFIG_ROOT
+  WEBSHELL_INSTALL_DIR（可省略：脚本位于引擎安装目录时默认用 SCRIPT_HOME）
+  告警可选 CONTROLPLANE_ALERT_EMAIL 等。无代码内写死的项目路径默认值。
 EOF
     exit 1
 }

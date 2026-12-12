@@ -5,7 +5,8 @@ After=network.target
 [Service]
 Type=oneshot
 User=root
-WorkingDirectory=/opt/webshell_monitor
+WorkingDirectory=@WEBSHELL_INSTALL_DIR@
+Environment=WEBSHELL_CONFIG_ROOT=@WEBSHELL_CONFIG_ROOT@
 # Reports land under /var/log/webshell/cross-site-hunt/<timestamp>/
-ExecStart=/bin/bash -c 'ts=$(date +%%Y%%m%%d_%%H%%M%%S); exec /opt/webshell_monitor/incident_method_hunt.sh --out /var/log/webshell/cross-site-hunt/$ts'
+ExecStart=/bin/bash -c 'ts=$(date +%%Y%%m%%d_%%H%%M%%S); exec @WEBSHELL_INSTALL_DIR@/incident_method_hunt.sh --out /var/log/webshell/cross-site-hunt/$ts'
 Nice=10

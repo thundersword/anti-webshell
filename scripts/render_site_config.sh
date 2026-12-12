@@ -22,10 +22,10 @@ set -euo pipefail
 
 SCRIPT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROFILES_DIR="${PROFILES_DIR:-$SCRIPT_HOME/profiles}"
-OUTPUT_DIR="/etc/webshell-monitor/sites"
-LOG_ROOT="/var/log/webshell"
-QUARANTINE_ROOT="/var/quarantine"
-BACKUP_ROOT="/var/webshell_backup"
+OUTPUT_DIR="${WEBSHELL_CONFIG_ROOT:-}"
+LOG_ROOT="${WEBSHELL_LOG_ROOT:-/var/log/webshell}"
+QUARANTINE_ROOT="${WEBSHELL_QUARANTINE_ROOT:-/var/quarantine}"
+BACKUP_ROOT="${WEBSHELL_BACKUP_ROOT:-/var/webshell_backup}"
 
 PROFILE="thinkphp"
 ALERT_EMAIL=""
@@ -108,6 +108,11 @@ fi
 
 validate_site_id "$SITE_ID"
 
+if [ -z "$OUTPUT_DIR" ]; then
+    echo "错误: 未设置输出目录（传 --output-dir 或设置 WEBSHELL_CONFIG_ROOT）" >&2
+    exit 1
+fi
+
 if [ -d "$PROJECT_DIR" ]; then
     PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
 else
@@ -171,8 +176,8 @@ awk 'NF && !seen[$0]++' "$CRITICAL_FILE" > "${CRITICAL_FILE}.tmp" && mv "${CRITI
 awk 'NF && !seen[$0]++' "$WHITELIST_FILE" > "${WHITELIST_FILE}.tmp" && mv "${WHITELIST_FILE}.tmp" "$WHITELIST_FILE"
 
 RULES_DIR="$SCRIPT_HOME/rules"
-if [ -d /opt/webshell_monitor/rules ]; then
-    RULES_DIR="/opt/webshell_monitor/rules"
+if [ -n "${WEBSHELL_INSTALL_DIR:-}" ] && [ -d "${WEBSHELL_INSTALL_DIR}/rules" ]; then
+    RULES_DIR="${WEBSHELL_INSTALL_DIR}/rules"
 fi
 
 cat > "$CONF_FILE" << EOF

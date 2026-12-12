@@ -628,7 +628,8 @@ def test_audit_status_dry_run_commands(client, tmp_path):
     resp = client.get("/api/service/audit-status?site_id=blog", headers=headers)
     assert resp.status_code == 200
     body = resp.get_json()
-    assert body["sync_command"] == "sudo /opt/webshell_monitor/manage_sites.sh sync-audit"
+    install = os.environ["WEBSHELL_INSTALL_DIR"]
+    assert body["sync_command"] == f"sudo {install}/manage_sites.sh sync-audit"
     assert body["check_command"] == "sudo auditctl -l | grep webshell"
     assert body["auditd"] == "unknown"
     assert body["rules_loaded"] is False

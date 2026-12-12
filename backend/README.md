@@ -25,8 +25,9 @@ python run.py
 要点：
 
 - `WEBSHELL_DRY_RUN=0`
-- `WEBSHELL_INSTALL_DIR=/opt/webshell_monitor`
-- API 需能写 `/etc/webshell-monitor/sites` 并调用 `systemctl`
+- **必配** `WEBSHELL_INSTALL_DIR`、`WEBSHELL_CONFIG_ROOT`（无 `/opt`/`/www` 代码默认值；见 `.env.example`）
+- 自保还需 `WEBSHELL_UI_ROOT`、`WEBSHELL_BACKEND_DIR`（或 `controlplane.env`，见 `docs/controlplane.env.example`）
+- API 需能写 `WEBSHELL_CONFIG_ROOT` 并调用 `systemctl`
 
 发版（控制面自保已启用时）推荐 GUI：
 
@@ -37,9 +38,9 @@ python run.py
 等价 CLI 见 [docs/DEPLOY.md](../docs/DEPLOY.md)。
 
 ```bash
-# CLI 兜底：发版前解锁 / 发版后加锁
-sudo /opt/webshell_monitor/manage_sites.sh unlock-self
-sudo /opt/webshell_monitor/manage_sites.sh lock-self
+# CLI 兜底：发版前解锁 / 发版后加锁（路径用你的 WEBSHELL_INSTALL_DIR）
+sudo "$WEBSHELL_INSTALL_DIR/manage_sites.sh" unlock-self
+sudo "$WEBSHELL_INSTALL_DIR/manage_sites.sh" lock-self
 ```
 
 ## 主要 API

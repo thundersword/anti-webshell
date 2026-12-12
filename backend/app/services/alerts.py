@@ -73,10 +73,29 @@ def get_global_alert_values() -> dict[str, str]:
     return values
 
 
+def _controlplane_env_path() -> Path | None:
+    explicit = os.environ.get("WEBSHELL_CONTROLPLANE_ENV", "").strip()
+    if explicit:
+        return Path(explicit)
+    config_root = os.environ.get("WEBSHELL_CONFIG_ROOT", "").strip()
+    if not config_root:
+        try:
+            from flask import current_app
+
+            config_root = (current_app.config.get("WEBSHELL_CONFIG_ROOT") or "").strip()
+        except Exception:  # noqa: BLE001
+            config_root = ""
+    if not config_root:
+        return None
+    root = Path(config_root)
+    parent = root.parent if root.name == "sites" else root
+    return parent / "controlplane.env"
+
+
 def _patch_controlplane_env(values: dict[str, str]) -> bool:
-    env_path = Path(
-        os.environ.get("WEBSHELL_CONTROLPLANE_ENV", "/etc/webshell-monitor/controlplane.env")
-    )
+    env_path = _controlplane_env_path()
+    if env_path is None:
+        return False
     # In dry-run / missing parent, skip
     if not env_path.parent.exists() and not os.environ.get("WEBSHELL_DRY_RUN"):
         try:
@@ -112,7 +131,22 @@ def _patch_controlplane_env(values: dict[str, str]) -> bool:
 
 
 def alert_policy_path() -> Path:
-    return Path(os.environ.get("WEBSHELL_ALERT_POLICY", "/etc/webshell-monitor/alert-policy.conf"))
+    explicit = os.environ.get("WEBSHELL_ALERT_POLICY", "").strip()
+    if explicit:
+        return Path(explicit)
+    config_root = os.environ.get("WEBSHELL_CONFIG_ROOT", "").strip()
+    if not config_root:
+        try:
+            from flask import current_app
+
+            config_root = (current_app.config.get("WEBSHELL_CONFIG_ROOT") or "").strip()
+        except Exception:  # noqa: BLE001
+            config_root = ""
+    if not config_root:
+        raise RuntimeError("WEBSHELL_ALERT_POLICY or WEBSHELL_CONFIG_ROOT is required")
+    root = Path(config_root)
+    parent = root.parent if root.name == "sites" else root
+    return parent / "alert-policy.conf"
 
 
 def _hhmm(value: str) -> str | None:
@@ -182,9 +216,15 @@ def apply_global_alerts() -> dict:
     import shutil
     import subprocess
 
-    render = Path(
-        os.environ.get("WEBSHELL_INSTALL_DIR", "/opt/webshell_monitor")
-    ) / "render_controlplane.sh"
+    install_dir = os.environ.get("WEBSHELL_INSTALL_DIR", "").strip()
+    if not install_dir:
+        try:
+            from flask import current_app
+
+            install_dir = (current_app.config.get("WEBSHELL_INSTALL_DIR") or "").strip()
+        except Exception:  # noqa: BLE001
+            install_dir = ""
+    render = Path(install_dir) / "render_controlplane.sh" if install_dir else Path()
     if cp and render.exists() and not os.environ.get("WEBSHELL_DRY_RUN"):
         subprocess.run([str(render)], check=False, capture_output=True, text=True)
         get_executor_for_node("local").restart_site("controlplane")

@@ -1,6 +1,6 @@
 # 生产服务器部署指南
 
-适用环境：Ubuntu 20.04 / 22.04，单机多站点。代码默认安装到 `/opt/anti-webshell`。
+适用环境：Ubuntu 20.04 / 22.04，单机多站点。下文路径均为**示例**；运行时须通过环境变量 / `controlplane.env` 配置，代码不再内置 `/opt/anti-webshell`、`/www/wwwroot/anti-webshell`、`/opt/webshell_monitor` 等默认值。
 
 ## 架构
 
@@ -47,18 +47,20 @@ cd /opt/anti-webshell
 ## 3. 安装监控引擎（必须先做）
 
 ```bash
-cd /opt/anti-webshell/scripts
+cd /path/to/anti-webshell/scripts   # 示例
 chmod +x *.sh
-sudo ./manage_sites.sh install
+export WEBSHELL_INSTALL_DIR=/path/to/webshell_monitor
+export WEBSHELL_CONFIG_ROOT=/path/to/webshell-monitor/sites
+sudo -E ./manage_sites.sh install
 ```
 
 会完成：
 
-- 脚本 / Profile / 规则 → `/opt/webshell_monitor`（含 `sync_audit.sh`）
-- systemd 模板 → `webshell-monitor@.service`
-- 配置目录 → `/etc/webshell-monitor/sites`
+- 脚本 / Profile / 规则 → `$WEBSHELL_INSTALL_DIR`（含 `sync_audit.sh`）
+- systemd 模板 → `webshell-monitor@.service`（写入上述路径，并带 `Environment=WEBSHELL_CONFIG_ROOT=…`）
+- 配置目录 → `$WEBSHELL_CONFIG_ROOT`
 - 调高 `fs.inotify.max_user_watches` 等
-- 仅当 `/etc/webshell-monitor/investigate.conf` 不存在时创建它
+- 仅当配置父目录下 `investigate.conf` 不存在时创建它
 - 按现有站点 conf 执行 `sync-audit`
 - 重启已有 `webshell-monitor@*`
 
@@ -68,10 +70,10 @@ sudo ./manage_sites.sh install
 
 ### 手工调整审计规则
 
-只编辑 `/etc/webshell-monitor/audit.local.rules`，然后：
+只编辑 `$WEBSHELL_CONFIG_ROOT` 同级的 `audit.local.rules`，然后：
 
 ```bash
-sudo /opt/webshell_monitor/manage_sites.sh sync-audit
+sudo -E "$WEBSHELL_INSTALL_DIR/manage_sites.sh" sync-audit
 sudo auditctl -l | grep webshell
 ```
 

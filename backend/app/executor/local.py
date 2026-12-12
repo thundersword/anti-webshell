@@ -18,8 +18,11 @@ SITE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
 # Incident ids are YYYYmmddTHHMMSSZ_<8 hex>, so '_' is required. The path
 # check still rejects separators other than that single underscore class.
 INCIDENT_ID_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
-SYNC_AUDIT_COMMAND = "sudo /opt/webshell_monitor/manage_sites.sh sync-audit"
 CHECK_AUDIT_COMMAND = "sudo auditctl -l | grep webshell"
+
+
+def sync_audit_command(install_dir: str | Path) -> str:
+    return f"sudo {Path(install_dir) / 'manage_sites.sh'} sync-audit"
 _STATUS_CACHE = {}
 _STATUS_TTL = 5.0
 
@@ -923,7 +926,7 @@ class LocalSystemdExecutor(Executor):
         data = {
             "auditd": "unknown",
             "rules_loaded": False,
-            "sync_command": SYNC_AUDIT_COMMAND,
+            "sync_command": sync_audit_command(self.install_dir),
             "check_command": CHECK_AUDIT_COMMAND,
         }
         if self.dry_run:

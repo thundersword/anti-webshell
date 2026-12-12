@@ -21,16 +21,22 @@ class Config:
             "DATABASE_URL",
             f"sqlite:///{BASE_DIR / 'webshell.db'}",
         )
-        install_dir = os.getenv(
-            "WEBSHELL_INSTALL_DIR",
-            str(REPO_SCRIPTS if REPO_SCRIPTS.exists() else Path("/opt/webshell_monitor")),
-        )
+        install_dir = os.getenv("WEBSHELL_INSTALL_DIR", "").strip()
+        if not install_dir and REPO_SCRIPTS.is_dir():
+            # Dev checkout only: scripts/ next to backend/ — not a production path default.
+            install_dir = str(REPO_SCRIPTS)
+        if not install_dir:
+            raise RuntimeError(
+                "WEBSHELL_INSTALL_DIR is required (engine install dir; no hardcoded /opt default)"
+            )
+        config_root = os.getenv("WEBSHELL_CONFIG_ROOT", "").strip()
+        if not config_root:
+            raise RuntimeError(
+                "WEBSHELL_CONFIG_ROOT is required (sites conf dir; no hardcoded /etc default)"
+            )
         app.config["SQLALCHEMY_DATABASE_URI"] = database_url
         app.config["WEBSHELL_INSTALL_DIR"] = install_dir
-        app.config["WEBSHELL_CONFIG_ROOT"] = os.getenv(
-            "WEBSHELL_CONFIG_ROOT",
-            "/etc/webshell-monitor/sites",
-        )
+        app.config["WEBSHELL_CONFIG_ROOT"] = config_root
         app.config["WEBSHELL_DRY_RUN"] = os.getenv("WEBSHELL_DRY_RUN", "0") == "1"
         app.config["PROFILES_DIR"] = os.getenv(
             "PROFILES_DIR",

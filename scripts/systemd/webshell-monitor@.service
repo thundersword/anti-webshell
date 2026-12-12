@@ -5,8 +5,9 @@ After=network.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/opt/webshell_monitor
-ExecStart=/opt/webshell_monitor/webshell_monitor.sh --site %i
+WorkingDirectory=@WEBSHELL_INSTALL_DIR@
+Environment=WEBSHELL_CONFIG_ROOT=@WEBSHELL_CONFIG_ROOT@
+ExecStart=@WEBSHELL_INSTALL_DIR@/webshell_monitor.sh --site %i
 Restart=always
 RestartSec=10
 StandardOutput=journal

@@ -3,4 +3,5 @@ Description=Send one digest for quarantined disguise files
 
 [Service]
 Type=oneshot
-ExecStart=/opt/webshell_monitor/alert_digest.sh
+Environment=WEBSHELL_CONFIG_ROOT=@WEBSHELL_CONFIG_ROOT@
+ExecStart=@WEBSHELL_INSTALL_DIR@/alert_digest.sh

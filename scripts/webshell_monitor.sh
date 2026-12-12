@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-CONFIG_ROOT="${WEBSHELL_CONFIG_ROOT:-/etc/webshell-monitor/sites}"
+CONFIG_ROOT="${WEBSHELL_CONFIG_ROOT:-}"
 SITE_ID=""
 SCRIPT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -633,7 +633,18 @@ unquote_conf_value() {
 }
 
 load_investigate_settings() {
-    local conf="${WEBSHELL_INVESTIGATE_CONF:-/etc/webshell-monitor/investigate.conf}"
+    local conf="${WEBSHELL_INVESTIGATE_CONF:-}"
+    if [ -z "$conf" ] && [ -n "${CONFIG_ROOT:-}" ]; then
+        local _root="${CONFIG_ROOT%/}"
+        if [ "$(basename "$_root")" = "sites" ]; then
+            conf="$(dirname "$_root")/investigate.conf"
+        else
+            conf="${_root}/investigate.conf"
+        fi
+    fi
+    if [ -z "$conf" ]; then
+        return 1
+    fi
     local line key value
     DEFAULT_ACCESS_LOG_RESOLVED=""
     AUTH_LOG_RESOLVED="/var/log/auth.log"
@@ -2296,6 +2307,10 @@ EOF
 require_site_arg() {
     if [ -z "${SITE_ID:-}" ]; then
         echo "错误: 请指定 --site <site_id>" >&2
+        exit 1
+    fi
+    if [ -z "${CONFIG_ROOT:-}" ]; then
+        echo "错误: 未设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录）" >&2
         exit 1
     fi
 }

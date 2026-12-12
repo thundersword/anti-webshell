@@ -17,9 +17,11 @@
 set -euo pipefail
 
 SCRIPT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="/opt/webshell_monitor"
-CONFIG_ROOT="/etc/webshell-monitor/sites"
-LOG_ROOT="/var/log/webshell"
+# No hardcoded /opt/... defaults: set WEBSHELL_INSTALL_DIR / WEBSHELL_CONFIG_ROOT,
+# or run the installed copy (SCRIPT_HOME is then the install dir).
+INSTALL_DIR="${WEBSHELL_INSTALL_DIR:-}"
+CONFIG_ROOT="${WEBSHELL_CONFIG_ROOT:-}"
+LOG_ROOT="${WEBSHELL_LOG_ROOT:-/var/log/webshell}"
 SERVICE_TEMPLATE="webshell-monitor@.service"
 # Copied for later add-site. cmd_install does not execute this script.
 RENDER_SITE_CONFIG="$SCRIPT_HOME/render_site_config.sh"
@@ -37,6 +39,41 @@ require_root() {
     if [ "${EUID:-$(id -u)}" -ne 0 ]; then
         print_error "请使用 root 权限运行"
         exit 1
+    fi
+}
+
+resolve_install_paths() {
+    if [ -z "$INSTALL_DIR" ]; then
+        if [ -x "$SCRIPT_HOME/webshell_monitor.sh" ]; then
+            INSTALL_DIR="$SCRIPT_HOME"
+        else
+            print_error "未设置 WEBSHELL_INSTALL_DIR（且当前目录不像已安装的引擎树）"
+            exit 1
+        fi
+    fi
+    if [ -z "$CONFIG_ROOT" ]; then
+        print_error "未设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录，例如 …/webshell-monitor/sites）"
+        exit 1
+    fi
+}
+
+install_unit_template() {
+    local src=$1
+    local dest=$2
+    if [ ! -f "$src" ]; then
+        return 1
+    fi
+    sed -e "s|@WEBSHELL_INSTALL_DIR@|${INSTALL_DIR}|g" \
+        -e "s|@WEBSHELL_CONFIG_ROOT@|${CONFIG_ROOT}|g" \
+        "$src" > "$dest"
+}
+
+config_parent_dir() {
+    local root="${CONFIG_ROOT%/}"
+    if [ "$(basename "$root")" = "sites" ]; then
+        dirname "$root"
+    else
+        printf '%s\n' "$root"
     fi
 }
 
@@ -99,7 +136,18 @@ EOF
 
 cmd_install() {
     require_root
+    if [ -z "${WEBSHELL_INSTALL_DIR:-}" ]; then
+        print_error "install 必须设置 WEBSHELL_INSTALL_DIR（引擎安装目标目录）"
+        exit 1
+    fi
+    if [ -z "${WEBSHELL_CONFIG_ROOT:-}" ]; then
+        print_error "install 必须设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录）"
+        exit 1
+    fi
+    INSTALL_DIR="$WEBSHELL_INSTALL_DIR"
+    CONFIG_ROOT="$WEBSHELL_CONFIG_ROOT"
     print_msg "安装 webshell monitor 引擎与 systemd 模板..."
+    print_msg "INSTALL_DIR=$INSTALL_DIR CONFIG_ROOT=$CONFIG_ROOT"
 
     mkdir -p "$INSTALL_DIR" "$CONFIG_ROOT" "$LOG_ROOT" \
         /var/quarantine /var/webshell_backup
@@ -121,11 +169,10 @@ cmd_install() {
     mkdir -p "$INSTALL_DIR/profiles" "$INSTALL_DIR/rules"
     cp -a "$SCRIPT_HOME/profiles/." "$INSTALL_DIR/profiles/"
     cp -a "$SCRIPT_HOME/rules/." "$INSTALL_DIR/rules/"
-    mkdir -p /var/log/webshell/cross-site-hunt
+    mkdir -p "$LOG_ROOT/cross-site-hunt"
 
-    if [ -f "$SCRIPT_HOME/systemd/$SERVICE_TEMPLATE" ]; then
-        cp "$SCRIPT_HOME/systemd/$SERVICE_TEMPLATE" "/etc/systemd/system/$SERVICE_TEMPLATE"
-    else
+    if ! install_unit_template "$SCRIPT_HOME/systemd/$SERVICE_TEMPLATE" \
+        "/etc/systemd/system/$SERVICE_TEMPLATE"; then
         cat > "/etc/systemd/system/$SERVICE_TEMPLATE" << EOF
 [Unit]
 Description=Webshell Real-time Monitor for site %i
@@ -135,6 +182,7 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=$INSTALL_DIR
+Environment=WEBSHELL_CONFIG_ROOT=$CONFIG_ROOT
 ExecStart=$INSTALL_DIR/webshell_monitor.sh --site %i
 Restart=always
 RestartSec=10
@@ -184,11 +232,13 @@ EOF
     fi
 
     if [ -f "$SCRIPT_HOME/systemd/webshell-alert-digest.service" ]; then
-        cp "$SCRIPT_HOME/systemd/webshell-alert-digest.service" /etc/systemd/system/
+        install_unit_template "$SCRIPT_HOME/systemd/webshell-alert-digest.service" \
+            /etc/systemd/system/webshell-alert-digest.service
         cp "$SCRIPT_HOME/systemd/webshell-alert-digest.timer" /etc/systemd/system/
     fi
     if [ -f "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.service" ]; then
-        cp "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.service" /etc/systemd/system/
+        install_unit_template "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.service" \
+            /etc/systemd/system/webshell-cross-site-hunt.service
         cp "$SCRIPT_HOME/systemd/webshell-cross-site-hunt.timer" /etc/systemd/system/
     fi
 
@@ -196,7 +246,7 @@ EOF
     systemctl enable --now webshell-alert-digest.timer >/dev/null 2>&1 || true
     systemctl enable --now webshell-cross-site-hunt.timer >/dev/null 2>&1 || true
 
-    prepare_investigate_conf /etc/webshell-monitor/investigate.conf /
+    prepare_investigate_conf "$(config_parent_dir)/investigate.conf" /
     if command -v apt-get >/dev/null 2>&1 && ! command -v auditctl >/dev/null 2>&1; then
         apt-get update -qq || true
         apt-get install -y auditd || print_warning "auditd 未装上，时间线将缺少进程记录"
@@ -206,7 +256,7 @@ EOF
 
     print_msg "安装完成。下一步: $0 add-site <site_id> <project_dir> [profile]"
     echo ""
-    echo "建议: $0 ensure-self"
+    echo "建议: 配置 WEBSHELL_UI_ROOT / WEBSHELL_BACKEND_DIR 后执行 $0 ensure-self"
     echo "发布流程: unlock-self → 更新 → lock-self"
 }
 
@@ -453,16 +503,19 @@ usage() {
   add-site 的 --alert-email / --wechat-webhook / --dingtalk-webhook 仅用于 render；
   全局告警请在 GUI「配置 → 告警配置」维护。
 
-  sync-audit 按站点配置重写审计规则并加载。手工规则只写
-  /etc/webshell-monitor/audit.local.rules，其中本地 never 规则会排在生成的
-  always 规则之前。不要手改
-  /etc/audit/rules.d/webshell.rules，规则中不要写 -e 2。
+  路径（无代码内写死的 /opt/anti-webshell 等默认值）:
+  export WEBSHELL_INSTALL_DIR=…   # install 必填；其它命令也可依赖已安装树
+  export WEBSHELL_CONFIG_ROOT=…   # 站点 conf 目录（…/sites）
+  ensure-self 还需 WEBSHELL_UI_ROOT、WEBSHELL_BACKEND_DIR（或 controlplane.env）
+
+  sync-audit 按站点配置重写审计规则并加载。手工规则写
+  \$WEBSHELL_CONFIG_PARENT/audit.local.rules（与 CONFIG_ROOT 同级）。
 
 示例:
+  export WEBSHELL_INSTALL_DIR=/path/to/engine WEBSHELL_CONFIG_ROOT=/path/to/sites
   $0 install
   $0 sync-audit
-  $0 add-site blog /www/wwwroot/blog thinkphp --alert-email admin@example.com
-  $0 add-site shop /www/wwwroot/shop laravel
+  $0 add-site blog /var/www/blog thinkphp --alert-email admin@example.com
   $0 list-sites
   $0 ensure-self
   $0 unlock-self
@@ -473,6 +526,12 @@ EOF
 main() {
     local cmd="${1:-}"
     shift || true
+    case "$cmd" in
+        ""|-h|--help|help) usage; exit 0 ;;
+    esac
+    if [ "$cmd" != "install" ]; then
+        resolve_install_paths
+    fi
     case "$cmd" in
         install) cmd_install ;;
         sync-audit) cmd_sync_audit ;;

@@ -5,8 +5,31 @@
 set -euo pipefail
 
 SPOOL="${WEBSHELL_DISGUISE_SPOOL:-/var/lib/webshell/alert-spool/disguise.jsonl}"
-POLICY="${WEBSHELL_ALERT_POLICY:-/etc/webshell-monitor/alert-policy.conf}"
-ENV_FILE="${WEBSHELL_CONTROLPLANE_ENV:-/etc/webshell-monitor/controlplane.env}"
+# Derive from WEBSHELL_CONFIG_ROOT when explicit paths are unset (no hardcoded /etc layout).
+_config_parent() {
+  local root="${WEBSHELL_CONFIG_ROOT:-}"
+  root="${root%/}"
+  if [ -z "$root" ]; then
+    return 1
+  fi
+  if [ "$(basename "$root")" = "sites" ]; then
+    dirname "$root"
+  else
+    printf '%s\n' "$root"
+  fi
+}
+if [ -z "${WEBSHELL_ALERT_POLICY:-}" ]; then
+  _parent="$(_config_parent)" || { echo "错误: 设置 WEBSHELL_ALERT_POLICY 或 WEBSHELL_CONFIG_ROOT" >&2; exit 1; }
+  POLICY="${_parent}/alert-policy.conf"
+else
+  POLICY="$WEBSHELL_ALERT_POLICY"
+fi
+if [ -z "${WEBSHELL_CONTROLPLANE_ENV:-}" ]; then
+  _parent="$(_config_parent)" || { echo "错误: 设置 WEBSHELL_CONTROLPLANE_ENV 或 WEBSHELL_CONFIG_ROOT" >&2; exit 1; }
+  ENV_FILE="${_parent}/controlplane.env"
+else
+  ENV_FILE="$WEBSHELL_CONTROLPLANE_ENV"
+fi
 BURST="${WEBSHELL_DIGEST_BURST_SECS:-60}"
 NOW_EPOCH="${WEBSHELL_DIGEST_NOW_EPOCH:-}"
 DRY_RUN="${WEBSHELL_DIGEST_DRY_RUN:-}"
