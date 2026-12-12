@@ -96,9 +96,13 @@ def _collect_public_php(roots: List[str]):
     seen = set()
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda _err: None):
-            _prune_public_walk(dirpath, dirnames)
+            # Stay out of the rest of the site. Only step into a directory named public,
+            # then scan that tree. Listing app/ or thinkphp/ here is what made this look
+            # like a full-site scan.
             if "public" not in Path(dirpath).parts:
+                dirnames[:] = [name for name in dirnames if name == "public"]
                 continue
+            _prune_public_walk(dirpath, dirnames)
             for name in filenames:
                 full = Path(dirpath) / name
                 try:

@@ -20,7 +20,7 @@
         </div>
       </template>
 
-      <p class="hint">查找 public PHP 会列出 public 目录下的全部 PHP 文件。确认后才会隔离，不会自动搬走。</p>
+      <p class="hint">查找 public PHP 只进入名为 public 的目录，不会遍历站点其余部分。确认后才会隔离，不会自动搬走。</p>
 
       <div v-if="currentJob" class="job-status">
         <el-descriptions :column="2" border size="small">
