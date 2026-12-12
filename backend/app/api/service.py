@@ -191,6 +191,42 @@ def self_guard_status():
     return jsonify(_self_guard_payload())
 
 
+def _local_executor_for_self_guard():
+    site = Site.query.filter_by(site_id=CONTROLPLANE_ID).first()
+    return get_executor_for_node(site.node_id if site else "local")
+
+
+@api_bp.post("/self-guard/unlock")
+@jwt_required()
+def self_guard_unlock():
+    executor = _local_executor_for_self_guard()
+    fn = getattr(executor, "self_guard_unlock", None)
+    if not callable(fn):
+        return jsonify(error="executor does not support self-guard unlock"), 500
+    result = fn()
+    payload = {"message": result.message or ("unlocked" if result.ok else "failed"), "steps": (result.data or {}).get("steps") or []}
+    if not result.ok:
+        return jsonify(error=result.message or "unlock failed", **payload), 500
+    return jsonify(payload)
+
+
+@api_bp.post("/self-guard/finish-deploy")
+@jwt_required()
+def self_guard_finish_deploy():
+    executor = _local_executor_for_self_guard()
+    fn = getattr(executor, "self_guard_finish_deploy", None)
+    if not callable(fn):
+        return jsonify(error="executor does not support finish-deploy"), 500
+    result = fn()
+    payload = {
+        "message": result.message or ("finish-deploy ok" if result.ok else "failed"),
+        "steps": (result.data or {}).get("steps") or [],
+    }
+    if not result.ok:
+        return jsonify(error=result.message or "finish-deploy failed", **payload), 500
+    return jsonify(payload)
+
+
 @api_bp.get("/service/lock-status")
 @jwt_required()
 def service_lock_status():

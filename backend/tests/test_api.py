@@ -360,6 +360,27 @@ def test_self_guard_status(client):
     assert r2.get_json()["site_id"] == "controlplane"
 
 
+def test_self_guard_unlock_and_finish_api(client):
+    headers = _login(client)
+    unlock = client.post("/api/self-guard/unlock", headers=headers)
+    assert unlock.status_code == 200, unlock.get_data(as_text=True)
+    body = unlock.get_json()
+    assert body["message"] == "unlocked"
+    assert body["steps"][0]["name"] == "unlock-self"
+
+    finish = client.post("/api/self-guard/finish-deploy", headers=headers)
+    assert finish.status_code == 200, finish.get_data(as_text=True)
+    fbody = finish.get_json()
+    assert fbody["message"] == "finish-deploy ok"
+    assert [s["name"] for s in fbody["steps"]] == [
+        "install",
+        "ensure-self",
+        "restart-monitors",
+        "lock-self",
+        "restart-api",
+    ]
+
+
 def test_global_alert_config_seed_and_update(client, tmp_path):
     headers = _login(client)
     # create a site with a wechat webhook (legacy per-site field)
