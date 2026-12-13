@@ -79,7 +79,7 @@ sudo auditctl -l | grep webshell
 
 不要手改 `/etc/audit/rules.d/webshell.rules`（下次 `sync-audit` 会覆盖）。不要在规则里写 `-e 2`。升级、建站、删站都不改 `audit.local.rules`。本地文件里的 `never` 规则会排到生成的 `always` 规则之前，其余行仍接在末尾，这样目录排除才会生效。目录当时不存在的排除项会被跳过，否则 `auditctl` 会在这一行停止加载；目录建好后重新执行 `sync-audit`。
 
-控制面自保 `ensure-self` **不要在这里立刻执行**：引擎要求 UI 根目录（`WEBSHELL_UI_ROOT`，默认 `/www/wwwroot/anti-webshell`）已存在。请先完成第 6 节前端部署，再按「控制面自保」小节启用。
+控制面自保 `ensure-self` **不要在这里立刻执行**：须先配置 `WEBSHELL_UI_ROOT`（无代码默认值；见 `controlplane.env`），且该目录已存在。请先完成第 6 节前端部署，再按「控制面自保」小节启用。`install` **不会**写 `controlplane.conf`；只有 `ensure-self` / `render_controlplane.sh` 会写。
 
 ### 添加要防护的站点
 
@@ -213,19 +213,23 @@ GUI「发版后收尾」调用 `POST /api/self-guard/finish-deploy`，可能持�
 
 ## 6. 构建并部署前端
 
-默认 UI 静态根目录为 `WEBSHELL_UI_ROOT`（`/www/wwwroot/anti-webshell`），可通过环境变量或 `/etc/webshell-monitor/controlplane.env` 覆盖。
+UI 静态根目录由 **`WEBSHELL_UI_ROOT`** 指定（无代码默认路径）。示例用 `/www/wwwroot/anti-webshell`，请改成你机器上的真实目录，并写入 `controlplane.env`。
 
 ```bash
+# 先写好 controlplane.env（与 sites/ 同级），至少包含：
+# WEBSHELL_UI_ROOT=…  WEBSHELL_BACKEND_DIR=…  WEBSHELL_INSTALL_DIR=…  WEBSHELL_CONFIG_ROOT=…
+
 cd /opt/anti-webshell/frontend
 pnpm install
 pnpm build
 
-sudo mkdir -p /www/wwwroot/anti-webshell
-sudo chown root:root /www/wwwroot/anti-webshell
-sudo rsync -a --delete dist/ /www/wwwroot/anti-webshell/
+sudo mkdir -p "$WEBSHELL_UI_ROOT"   # 例如 /www/wwwroot/anti-webshell
+sudo chown root:root "$WEBSHELL_UI_ROOT"
+sudo rsync -a --delete dist/ "$WEBSHELL_UI_ROOT"/
 
 # UI 根已就绪后再启用控制面自保（或 ensure-self --no-lock）
-sudo /opt/webshell_monitor/manage_sites.sh ensure-self
+# 须从已更新的仓库 scripts 安装引擎后，再 ensure-self
+sudo -E "$WEBSHELL_INSTALL_DIR/manage_sites.sh" ensure-self
 ```
 
 生产**不要**使用 `pnpm dev`。前端请求相对路径 `/api`，由 Nginx 反代。目录应归 `root:root` 所有，**不要**赋予 `www` / php-fpm 用户写权限。

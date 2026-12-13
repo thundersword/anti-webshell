@@ -108,8 +108,16 @@ load_site_config() {
     load_list_file_into "$WHITELIST_DIRS_FILE" WHITELIST_DIRS
 
     if [ -z "$PROJECT_DIR" ] || [ ! -d "$PROJECT_DIR" ]; then
-        echo "错误: PROJECT_DIR 无效: ${PROJECT_DIR:-<empty>}" >&2
-        exit 1
+        # unlock/lock 等只需处理 .critical 与 release 标记；目录缺失时仍要能解 chattr +i
+        case "${ACTION:-run}" in
+            unlock|lock|lock-status|release-status|prepare-config-write|finish-config-write|apply-config-write)
+                echo "警告: PROJECT_DIR 无效 (${PROJECT_DIR:-<empty>})，仍继续 $ACTION" >&2
+                ;;
+            *)
+                echo "错误: PROJECT_DIR 无效: ${PROJECT_DIR:-<empty>}" >&2
+                exit 1
+                ;;
+        esac
     fi
 
     load_watch_dirs

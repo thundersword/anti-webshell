@@ -430,6 +430,20 @@ cmd_disable_self() {
     systemctl disable "webshell-monitor@controlplane.service" 2>/dev/null || true
 
     if [ "$purge" -eq 1 ]; then
+        # unlock 失败时 conf 可能仍带 chattr +i，强制去掉再删
+        if command -v chattr >/dev/null 2>&1; then
+            chattr -i \
+                "$CONFIG_ROOT/controlplane.conf" \
+                "$CONFIG_ROOT/controlplane.critical" \
+                "$CONFIG_ROOT/controlplane.whitelist" \
+                "$CONFIG_ROOT/controlplane.watch" 2>/dev/null || true
+            if [ -f "$CONFIG_ROOT/controlplane.critical" ]; then
+                while IFS= read -r f || [ -n "$f" ]; do
+                    case "$f" in ''|\#*) continue ;; esac
+                    chattr -i "$f" 2>/dev/null || true
+                done < "$CONFIG_ROOT/controlplane.critical"
+            fi
+        fi
         rm -f "$CONFIG_ROOT/controlplane.conf" \
               "$CONFIG_ROOT/controlplane.critical" \
               "$CONFIG_ROOT/controlplane.whitelist" \
