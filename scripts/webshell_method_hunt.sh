@@ -133,6 +133,102 @@ ts=$(date +%Y%m%d_%H%M%S)
 out="$LOG_ROOT/${ts}${suffix}"
 "$INSTALL_DIR/incident_method_hunt.sh" --out "$out"
 
+# Purpose and optional quarantine trigger are hunt metadata, not scan results.
+python3 - "$out" <<'PY'
+import json, os, sys, time
+from pathlib import Path
+
+out = Path(sys.argv[1])
+summary_path = out / "summary.json"
+report_path = out / "REPORT.md"
+data = {}
+if summary_path.is_file():
+    data = json.loads(summary_path.read_text(encoding="utf-8"))
+data["purpose"] = "residual_scan"
+data["purpose_note"] = (
+    "活目录残留/横向巡检，不是本次手法分析。"
+    "手法与基础加固以 incident 时间线为准。"
+)
+zero = (
+    int(data.get("suspect_php") or 0)
+    + int(data.get("content_ioc") or 0)
+    + int(data.get("cross_site_md5_groups") or 0)
+) == 0
+data["residual_zero_note"] = (
+    "扫描不含已隔离文件；全 0 不代表本次无威胁。" if zero else ""
+)
+
+inc = os.environ.get("HUNT_TRIGGER_INCIDENT_ID") or ""
+site = os.environ.get("HUNT_TRIGGER_SITE_ID") or ""
+if inc and site:
+    root = Path(os.environ.get("WEBSHELL_INCIDENTS_DIR") or "/var/lib/webshell/incidents")
+    tpath = root / site / f"{inc}.json"
+    try:
+        wait_sec = int(os.environ.get("HUNT_TIMELINE_WAIT_SEC") or "8")
+    except ValueError:
+        wait_sec = 8
+    if wait_sec < 0:
+        wait_sec = 0
+    pending = True
+    key = {}
+    deadline = time.monotonic() + wait_sec
+    while True:
+        if tpath.is_file():
+            try:
+                tl = json.loads(tpath.read_text(encoding="utf-8"))
+                pending = False
+                key = {
+                    "entry": tl.get("entry"),
+                    "confidence": tl.get("confidence"),
+                    "summary": tl.get("summary"),
+                    "file_path": tl.get("file_path"),
+                    "quarantine_path": tl.get("quarantine_path"),
+                    "sha256": tl.get("sha256"),
+                    "reason": tl.get("reason"),
+                    "actor": tl.get("actor") or {},
+                    "remediations": tl.get("remediations") or [],
+                }
+                break
+            except (OSError, json.JSONDecodeError):
+                pass
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+    data["trigger"] = {
+        "incident_id": inc,
+        "site_id": site,
+        "timeline_path": str(tpath),
+        "timeline_pending": pending,
+        "incident_key": key,
+    }
+else:
+    data.pop("trigger", None)
+
+summary_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+extra = ["\n## 0. 报告定位\n", f"\n- purpose: `{data['purpose']}`\n", f"- {data['purpose_note']}\n"]
+if data.get("residual_zero_note"):
+    extra.append(f"- **{data['residual_zero_note']}**\n")
+if data.get("trigger"):
+    tr = data["trigger"]
+    extra += [
+        "\n## 触发上下文（手法见时间线）\n",
+        f"\n- incident_id: `{tr['incident_id']}`\n",
+        f"- timeline_path: `{tr['timeline_path']}`\n",
+    ]
+    if tr.get("timeline_pending"):
+        extra.append("- 时间线尚未就绪（pending）；时间线生成后见 timeline_path\n")
+    else:
+        ik = tr.get("incident_key") or {}
+        extra.append(f"- entry: `{ik.get('entry')}` confidence: `{ik.get('confidence')}`\n")
+        extra.append(f"- summary: {ik.get('summary')}\n")
+        extra.append("\n### 基础加固（来自时间线）\n\n")
+        for item in ik.get("remediations") or []:
+            extra.append(f"- {item.get('text')}\n")
+text = report_path.read_text(encoding="utf-8") if report_path.is_file() else ""
+report_path.write_text("".join(extra) + "\n" + text, encoding="utf-8")
+PY
+
 if [ "${HUNT_ALERT_ON_HITS}" = "true" ] && [ -f "$out/summary.json" ]; then
   python3 - "$out/summary.json" "$out" <<'PY' || true
 import json, sys, pathlib
@@ -141,23 +237,28 @@ data = json.loads(p.read_text(encoding="utf-8"))
 hits = int(data.get("suspect_php") or 0) + int(data.get("content_ioc") or 0) + int(data.get("cross_site_md5_groups") or 0)
 if hits <= 0:
     raise SystemExit(0)
+trigger = data.get("trigger") or {}
+incident_id = trigger.get("incident_id") if isinstance(trigger, dict) else ""
 body = (
-    f"跨站狩猎发现命中\n"
+    f"跨站狩猎残留命中\n"
     f"suspect_php={data.get('suspect_php')}\n"
     f"content_ioc={data.get('content_ioc')}\n"
     f"cross_site_md5_groups={data.get('cross_site_md5_groups')}\n"
-    f"报告: {sys.argv[2]}\n"
 )
+if incident_id:
+    body += f"incident_id={incident_id}\n"
+body += f"报告: {sys.argv[2]}\n"
 alert = pathlib.Path(sys.argv[2]) / "hit_alert.txt"
-alert.write_text("🚨 跨站狩猎命中\n" + body, encoding="utf-8")
+alert.write_text("🚨 跨站狩猎残留命中\n" + body, encoding="utf-8")
 print(alert)
 PY
   alert_file="$out/hit_alert.txt"
   if [ -f "$alert_file" ]; then
     # Prefer PATH so a test can stub the monitor. Installed units are not on
-    # PATH and keep using the sibling script. --site is required; a host hunt
-    # has no incident id. Quarantine passes HUNT_ALERT_SITE_ID; otherwise use
-    # controlplane, then whichever site conf exists.
+    # PATH and keep using the sibling script. --site is required. The monitor
+    # invocation has no incident-id argument; a quarantine trigger puts
+    # incident_id in the alert body. Quarantine passes HUNT_ALERT_SITE_ID;
+    # otherwise use controlplane, then whichever site conf exists.
     sites_root="$(sites_config_root)"
     if ! resolved="$(resolve_hunt_alert_site "$sites_root")"; then
       note_hit_alert_failure \

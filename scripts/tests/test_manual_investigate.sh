@@ -86,6 +86,11 @@ if [ -s "$TMP/alerts.log" ]; then
   exit 1
 fi
 Q_INCIDENT="$(sed -n 's/^incident=//p' "$TMP/quarantine.out" | head -n 1)"
+tail -n +"$((BEFORE + 1))" "$TMP/commands.log" | grep -q "HUNT_TRIGGER_INCIDENT_ID=${Q_INCIDENT}" || {
+  echo "FAIL: dry-run hunt log missing trigger incident id" >&2
+  tail -n +"$((BEFORE + 1))" "$TMP/commands.log" >&2
+  exit 1
+}
 Q_ANCHOR="$TMP/incidents/blog/${Q_INCIDENT}.anchor.json"
 python3 - "$Q_ANCHOR" << 'PY'
 import json, sys
