@@ -144,7 +144,9 @@ sudo /opt/webshell_monitor/webshell_monitor.sh --site blog --unlock
 
 引擎对 `create` / `moved_to` / `close_write` 监听（不用每次 `write()` 的 `modify`），并跳过 `.git` 等热路径。
 
-**新增文件告警**：非白名单目录下新建文件会记 WARNING 日志并走告警渠道；白名单内新增完全静默（不记日志、不告警）。同一文件 60 秒内外发告警去重。
+**新增文件告警**：非白名单目录下新建文件会记 WARNING 日志并走告警渠道；白名单内新增完全静默（不记日志、不告警）。**真实图片**（魔数匹配）只记 INFO、不推送；空图片 CREATE 等待 `close_write` 再判伪装，避免海报/`file_put_contents` 竞态误隔离。同一文件 60 秒内外发告警去重。
+
+CRMEB Profile 默认白名单含 `public/uploads`（海报与本地上传）。已有站点需把该路径写入 `<site_id>.whitelist` 后重启监控（或按 Profile 重渲染站点配置）。
 
 **临时规则**：`public/` 下 PHP（`php` `php3` `php4` `php5` `phtml` `pht` `phps`）走软门，白名单也不豁免。`create` / `moved_to`：先延迟（默认 2s），没有 PHP 开标签也没有 IOC 则软放行，有信号则隔离。`close_write`：同一套信号命中即隔离。站点 conf 写 `QUARANTINE_PUBLIC_PHP="false"` 后重启该站监控即可关闭整条规则。
 
