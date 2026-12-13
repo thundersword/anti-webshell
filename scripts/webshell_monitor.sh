@@ -1115,7 +1115,10 @@ manual_investigate() {
         exit 1
     fi
     if [ "$do_quarantine" = "1" ]; then
-        quarantine_file "$file" "手动隔离并追踪" || exit 1
+        # Operator-initiated (scan findings / event investigate): isolate quietly.
+        SUPPRESS_INVESTIGATION_ALERT=1
+        quarantine_file "$file" "手动隔离并追踪" "no_alert" || exit 1
+        SUPPRESS_INVESTIGATION_ALERT=0
         printf 'incident=%s\n' "$INVESTIGATE_INCIDENT_ID"
         return 0
     fi

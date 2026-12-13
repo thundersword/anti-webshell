@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual --investigate leaves the file in place; --quarantine isolates it once.
+# Manual --investigate leaves the file in place; --quarantine isolates quietly.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/webshell_monitor.sh"
@@ -16,6 +16,16 @@ PROJECT_DIR="$TMP/www"
 LOG_FILE="$TMP/blog.log"
 QUARANTINE_DIR="$TMP/quarantine"
 BACKUP_DIR="$TMP/backup"
+ALERT_EMAIL=""
+WECHAT_WEBHOOK=""
+DINGTALK_WEBHOOK=""
+send_alert() {
+    {
+        echo '---ALERT---'
+        echo "\$1"
+        echo "\$2"
+    } >> "$TMP/alerts.log"
+}
 EOF
 
 run_investigate() {
@@ -56,6 +66,7 @@ if run_investigate --investigate uploads/a.jpg >/dev/null 2>"$TMP/rel.err"; then
 fi
 grep -q '必须是绝对路径' "$TMP/rel.err"
 
+: >"$TMP/alerts.log"
 BEFORE="$(wc -l < "$TMP/commands.log" | tr -d ' ')"
 OUT="$(run_investigate --investigate "$TMP/www/uploads/b.jpg" --quarantine)"
 printf '%s\n' "$OUT" > "$TMP/quarantine.out"
@@ -65,5 +76,18 @@ grep -q '^incident=' "$TMP/quarantine.out"
 [ "$(find "$TMP/quarantine" -type f | wc -l | tr -d ' ')" -ge 1 ]
 AFTER="$(wc -l < "$TMP/commands.log" | tr -d ' ')"
 [ "$((AFTER - BEFORE))" -eq 1 ]
+if [ -s "$TMP/alerts.log" ]; then
+  echo "FAIL: manual quarantine should not send_alert" >&2
+  cat "$TMP/alerts.log" >&2
+  exit 1
+fi
+Q_INCIDENT="$(sed -n 's/^incident=//p' "$TMP/quarantine.out" | head -n 1)"
+Q_ANCHOR="$TMP/incidents/blog/${Q_INCIDENT}.anchor.json"
+python3 - "$Q_ANCHOR" << 'PY'
+import json, sys
+anchor = json.load(open(sys.argv[1], encoding="utf-8"))
+assert anchor.get("suppress_alert") is True, anchor
+assert anchor["reason"] == "手动隔离并追踪"
+PY
 
 echo OK
