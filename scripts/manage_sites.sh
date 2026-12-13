@@ -392,16 +392,20 @@ cmd_ensure_self() {
         done
     }
 
+    # 从仓库 scripts 调用时同步到 INSTALL_DIR；从已安装树调用时 SCRIPT_HOME==INSTALL_DIR，勿自拷。
     if [ -x "$SCRIPT_HOME/render_controlplane.sh" ]; then
         clear_file_immutable "$INSTALL_DIR/render_controlplane.sh"
-        cp "$SCRIPT_HOME/render_controlplane.sh" "$INSTALL_DIR/"
-        chmod +x "$INSTALL_DIR/render_controlplane.sh"
+        if [ "$(cd "$SCRIPT_HOME" && pwd)" != "$(cd "$INSTALL_DIR" && pwd)" ]; then
+            cp "$SCRIPT_HOME/render_controlplane.sh" "$INSTALL_DIR/"
+            chmod +x "$INSTALL_DIR/render_controlplane.sh"
+        fi
     fi
 
     if [ ! -x "$INSTALL_DIR/render_controlplane.sh" ]; then
         print_error "缺少 render_controlplane.sh，请先: $0 install"
         exit 1
     fi
+    chmod +x "$INSTALL_DIR/render_controlplane.sh" 2>/dev/null || true
 
     # install 不写 controlplane.conf；此处才渲染。显式传路径，便于找到 controlplane.env。
     export WEBSHELL_INSTALL_DIR="$INSTALL_DIR"
