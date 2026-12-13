@@ -65,6 +65,11 @@
             <el-descriptions-item label="exe">{{ displayValue(actor.exe) }}</el-descriptions-item>
             <el-descriptions-item label="用户">{{ displayValue(actor.uid) }}</el-descriptions-item>
           </el-descriptions>
+          <h4>基础加固</h4>
+          <ul v-if="remediations.length" class="gap-list">
+            <li v-for="(item, index) in remediations" :key="item.id || index">{{ item.text }}</li>
+          </ul>
+          <p v-else>无</p>
           <h4>缺口</h4>
           <ul v-if="gaps.length" class="gap-list">
             <li v-for="(gap, index) in gaps" :key="index">{{ gap }}</li>
@@ -83,6 +88,11 @@
           <h4>缺口</h4>
           <ul v-if="gaps.length" class="gap-list">
             <li v-for="(gap, index) in gaps" :key="index">{{ gap }}</li>
+          </ul>
+          <p v-else>无</p>
+          <h4>基础加固</h4>
+          <ul v-if="remediations.length" class="gap-list">
+            <li v-for="(item, index) in remediations" :key="item.id || index">{{ item.text }}</li>
           </ul>
           <p v-else>无</p>
         </template>
@@ -129,6 +139,10 @@ export default {
     const actor = computed(() => (timeline.value && timeline.value.actor) || {})
     const gaps = computed(() => {
       const list = timeline.value && timeline.value.gaps
+      return Array.isArray(list) ? list : []
+    })
+    const remediations = computed(() => {
+      const list = timeline.value && timeline.value.remediations
       return Array.isArray(list) ? list : []
     })
     const timelineEvents = computed(() => {
@@ -301,6 +315,7 @@ export default {
       timelineMessage,
       actor,
       gaps,
+      remediations,
       timelineEvents,
       confidenceText,
       actorUrl,

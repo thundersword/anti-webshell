@@ -330,7 +330,7 @@ send_alert_from_file() {
             subject="入侵路径 [$SITE_ID]"
             ;;
         *跨站狩猎*)
-            subject="跨站狩猎命中 [$SITE_ID]"
+            subject="跨站狩猎残留命中 [$SITE_ID]"
             ;;
         *)
             subject="未能生成入侵时间线 [$SITE_ID]"
@@ -809,8 +809,13 @@ PY
 launch_method_hunt_if_due() {
     [ "${HUNT_ON_QUARANTINE:-true}" = "false" ] && return 0
     local hunt_cmd="${SCRIPT_HOME}/webshell_method_hunt.sh"
+    local trigger_id="${INVESTIGATE_INCIDENT_ID:-}"
     if [ "${WEBSHELL_INVESTIGATE_DRY_RUN:-}" = "1" ]; then
-        record_investigate_command "dry-run HUNT_ALERT_SITE_ID=${SITE_ID} ${hunt_cmd}"
+        if [ -n "$trigger_id" ]; then
+            record_investigate_command "dry-run HUNT_ALERT_SITE_ID=${SITE_ID} HUNT_TRIGGER_INCIDENT_ID=${trigger_id} ${hunt_cmd}"
+        else
+            record_investigate_command "dry-run HUNT_ALERT_SITE_ID=${SITE_ID} ${hunt_cmd}"
+        fi
         log_message "INFO" "方法狩猎 dry-run"
         return 0
     fi
@@ -818,6 +823,8 @@ launch_method_hunt_if_due() {
     systemd-run --scope --collect \
         --unit="webshell-method-hunt-$(date +%s)" \
         env "HUNT_ALERT_SITE_ID=${SITE_ID}" \
+            "HUNT_TRIGGER_INCIDENT_ID=${trigger_id}" \
+            "HUNT_TRIGGER_SITE_ID=${SITE_ID}" \
         "$hunt_cmd" &
     return 0
 }

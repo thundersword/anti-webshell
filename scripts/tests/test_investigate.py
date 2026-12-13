@@ -273,3 +273,78 @@ def test_whitelist_track_summary_is_not_a_quarantine():
         if event["kind"] == "quarantine"
     ]
     assert manual_summaries == ["手动追踪 /www/wwwroot/blog/public/x.php"]
+
+
+def test_remediations_web_upload_includes_nginx_deny():
+    items = mod._remediations("web_upload", "/www/wwwroot/blog/public/uploads/a.php")
+    ids = [x["id"] for x in items]
+    assert "nginx_deny_upload_php" in ids
+    assert "nginx_deny_prefix_php" in ids
+    assert len(items) <= 6
+    assert all("id" in x and "text" in x for x in items)
+
+
+def test_remediations_ssh_cron_existing_shell_ids():
+    ssh_ids = [x["id"] for x in mod._remediations("ssh", FILE)]
+    assert "review_ssh_accept" in ssh_ids
+    assert "review_write_privs" in ssh_ids
+
+    cron_ids = [x["id"] for x in mod._remediations("cron", FILE)]
+    assert "review_crontab" in cron_ids
+    assert "nginx_deny_upload_php" in cron_ids
+
+    shell_ids = [x["id"] for x in mod._remediations("existing_shell", FILE)]
+    assert "hunt_existing_shell" in shell_ids
+    assert "nginx_deny_upload_php" in shell_ids
+
+
+def _suggestion_lines(body):
+    lines = body.splitlines()
+    start = lines.index("建议:")
+    return lines[start + 1:]
+
+
+def test_alert_text_includes_remediations():
+    text = "Nginx：对可写目录 deny .php"
+    body = alert_text({
+        "status": "ok",
+        "site_id": "blog",
+        "file_path": FILE,
+        "confidence": "high",
+        "entry": "web_upload",
+        "summary": "php-fpm 写入",
+        "actor": {"ip": "1.2.3.4", "method": "POST", "url": "/up.php", "exe": "/usr/sbin/php-fpm", "uid": "www"},
+        "gaps": [],
+        "remediations": [{"id": "nginx_deny_upload_php", "text": text}],
+    })
+    assert _suggestion_lines(body) == [f"- {text}"]
+
+
+def test_investigate_ok_timeline_has_remediations(tmp_path):
+    timeline = investigate(anchor(), {
+        "audit": audit_write(ts=T, exe="/usr/sbin/php-fpm", comm="php-fpm", uid="www-data", path=FILE),
+        "access": combined(T, "POST", "/upload.php?x=1", "1.2.3.4", 200, "blog.example"),
+        "auth": "",
+    })
+    assert timeline["status"] == "ok"
+    assert "remediations" in timeline
+    assert len(timeline["remediations"]) >= 1
+
+
+def test_failed_timeline_has_generic_remediations():
+    timeline = mod._failed_timeline(anchor(), "分析失败")
+    ids = [item["id"] for item in timeline["remediations"]]
+    assert "keep_quarantine_copy" in ids
+    assert "nginx_entry_only_php" in ids
+    assert "monitor_active" in ids
+    assert len(timeline["remediations"]) <= 6
+
+
+def test_failed_alert_text_includes_remediations():
+    timeline = mod._failed_timeline(anchor(), "分析失败")
+    body = alert_text(timeline)
+    assert body.startswith("未能生成入侵时间线 [blog]\n")
+    texts = [item["text"] for item in timeline["remediations"]]
+    assert texts
+    assert _suggestion_lines(body) == [f"- {text}" for text in texts]
+    assert any("保留隔离副本" in text for text in texts)

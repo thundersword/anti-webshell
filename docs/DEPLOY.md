@@ -63,6 +63,7 @@ sudo -E ./manage_sites.sh install
 - 仅当配置父目录下 `investigate.conf` 不存在时创建它
 - 按现有站点 conf 执行 `sync-audit`
 - 重启已有 `webshell-monitor@*`
+- 「入侵结论」= 手法时间线 + `remediations`；`cross-site-hunt` 是残留扫描，可选 `trigger`（`timeline_path` + `incident_key`）给外部工具
 
 `install` 不重写已有站点 conf、关键文件列表和白名单。缺少 `ACCESS_LOG` / `SITE_HOSTS` 时视为空字符串。全局访问日志只探测 `/var/log/nginx/access.log` 与 `/var/log/apache2/access.log`；不会自动选用 `/www/wwwlogs/*.log`。全局文件为空时，在控制面为该站点填写访问日志。
 
