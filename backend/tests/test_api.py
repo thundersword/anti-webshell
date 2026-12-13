@@ -373,6 +373,7 @@ def test_self_guard_unlock_and_finish_api(client):
     fbody = finish.get_json()
     assert fbody["message"] == "finish-deploy ok"
     assert [s["name"] for s in fbody["steps"]] == [
+        "unlock-self",
         "install",
         "ensure-self",
         "restart-monitors",
@@ -962,6 +963,7 @@ def test_self_guard_finish_deploy_dry_run_step_order(tmp_path):
     assert result.ok, result.message
     names = [s["name"] for s in (result.data or {}).get("steps") or []]
     assert names == [
+        "unlock-self",
         "install",
         "ensure-self",
         "restart-monitors",
@@ -983,11 +985,15 @@ def test_self_guard_finish_deploy_stops_on_install_failure(tmp_path, monkeypatch
     )
 
     def boom(script, *args, timeout=180):
-        return ExecResult(ok=False, message="install failed", data={"detail": "boom"})
+        cmd = args[0] if args else ""
+        if cmd == "install":
+            return ExecResult(ok=False, message="install failed", data={"detail": "boom"})
+        return ExecResult(ok=True, message="ok", data={"detail": "ok"})
 
     monkeypatch.setattr(exe, "_run_manage", boom)
     result = exe.self_guard_finish_deploy()
     assert not result.ok
     steps = (result.data or {}).get("steps") or []
-    assert [s["name"] for s in steps] == ["install"]
-    assert steps[0]["ok"] is False
+    assert [s["name"] for s in steps] == ["unlock-self", "install"]
+    assert steps[0]["ok"] is True
+    assert steps[1]["ok"] is False

@@ -763,7 +763,15 @@ class LocalSystemdExecutor(Executor):
             steps.append({"name": name, "ok": result.ok, "detail": detail})
             return result.ok
 
-        # Step ceilings: install 180s, ensure/restart/lock 60s. UI client and proxy budget is ~300s.
+        # Step ceilings: unlock/install/ensure/restart/lock. UI client and proxy budget is ~300s.
+        # Always unlock first so install/ensure can overwrite chattr +i engine scripts.
+        manage_pre = self._installed_manage_sites()
+        if not manage_pre.is_file():
+            manage_pre = self._repo_manage_sites()
+        unlock = self._run_manage(manage_pre, "unlock-self", timeout=60)
+        if not add("unlock-self", unlock):
+            return ExecResult(ok=False, message="unlock-self failed", data={"steps": steps})
+
         install = self._run_manage(self._repo_manage_sites(), "install", timeout=180)
         if not add("install", install):
             return ExecResult(ok=False, message="install failed", data={"steps": steps})

@@ -152,6 +152,12 @@ cmd_install() {
     mkdir -p "$INSTALL_DIR" "$CONFIG_ROOT" "$LOG_ROOT" \
         /var/quarantine /var/webshell_backup
 
+    # 自保可能已对 INSTALL_DIR 下脚本 chattr +i，覆盖前先去掉
+    if command -v chattr >/dev/null 2>&1; then
+        find "$INSTALL_DIR" -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' \) \
+            -exec chattr -i {} + 2>/dev/null || true
+    fi
+
     cp "$SCRIPT_HOME/webshell_monitor.sh" "$INSTALL_DIR/"
     cp "$RENDER_SITE_CONFIG" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/render_controlplane.sh" "$INSTALL_DIR/"
@@ -376,8 +382,19 @@ cmd_ensure_self() {
         exit 1
     fi
 
+    # INSTALL_DIR 下 *.sh 会被 controlplane 标为关键文件（chattr +i）；更新前必须先去掉。
+    clear_file_immutable() {
+        command -v chattr >/dev/null 2>&1 || return 0
+        local f
+        for f in "$@"; do
+            [ -e "$f" ] || continue
+            chattr -i "$f" 2>/dev/null || true
+        done
+    }
+
     if [ -x "$SCRIPT_HOME/render_controlplane.sh" ]; then
-        cp "$SCRIPT_HOME/render_controlplane.sh" "$INSTALL_DIR/" 2>/dev/null || true
+        clear_file_immutable "$INSTALL_DIR/render_controlplane.sh"
+        cp "$SCRIPT_HOME/render_controlplane.sh" "$INSTALL_DIR/"
         chmod +x "$INSTALL_DIR/render_controlplane.sh"
     fi
 
@@ -389,6 +406,12 @@ cmd_ensure_self() {
     # install 不写 controlplane.conf；此处才渲染。显式传路径，便于找到 controlplane.env。
     export WEBSHELL_INSTALL_DIR="$INSTALL_DIR"
     export WEBSHELL_CONFIG_ROOT="$CONFIG_ROOT"
+    # 渲染会重写 sites/controlplane.*，若仍带 +i 会失败
+    clear_file_immutable \
+        "$CONFIG_ROOT/controlplane.conf" \
+        "$CONFIG_ROOT/controlplane.critical" \
+        "$CONFIG_ROOT/controlplane.watch" \
+        "$CONFIG_ROOT/controlplane.whitelist"
     print_msg "渲染 controlplane（CONFIG_ROOT=$CONFIG_ROOT）…"
     "$INSTALL_DIR/render_controlplane.sh"
     systemctl enable "webshell-monitor@controlplane.service"
