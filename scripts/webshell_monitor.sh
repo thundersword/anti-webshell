@@ -1535,6 +1535,8 @@ handle_modify() {
     fi
     local critical_file
 
+    # bash 3.2 + set -u: empty "${arr[@]}" is unbound
+    if [ "${#CRITICAL_FILES[@]}" -gt 0 ]; then
     for critical_file in "${CRITICAL_FILES[@]}"; do
         if [ "$file" == "$critical_file" ]; then
             log_message "CRITICAL" "检测到关键文件被修改: $file"
@@ -1578,6 +1580,19 @@ handle_modify() {
             return
         fi
     done
+    fi
+
+    if is_new_public_php "$file" && [ -f "$file" ] && public_php_has_executable_signal "$file"; then
+        local reason="临时规则: public目录PHP写入含可执行内容"
+        log_message "WARNING" "临时规则命中，public目录PHP写入: $file"
+        if should_send_create_alert "$file"; then
+            quarantine_file "$file" "$reason"
+            mark_create_alert_sent "$file"
+        else
+            quarantine_file "$file" "$reason" "no_alert"
+        fi
+        return 0
+    fi
 }
 
 generate_report() {
@@ -2155,6 +2170,28 @@ run_self_test_public_php() {
     fi
     if grep -q "临时规则命中" "$LOG_FILE"; then
         fail "rule off still logged a hit"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    QUARANTINE_PUBLIC_PHP="true"
+    follow="$PROJECT_DIR/public/statics/poster/.thumb2.php"
+    mkdir -p "$(dirname "$follow")"
+    : >"$follow"
+    handle_create "$follow"
+    if [ ! -f "$follow" ]; then
+        fail "follow-up setup: empty file was quarantined on create"
+        return 1
+    fi
+    printf '<?php echo 1;\n' >"$follow"
+    handle_modify "$follow"
+    if [ -f "$follow" ]; then
+        fail "public php write after soft-allow was not quarantined"
+        return 1
+    fi
+    if ! grep -q "public目录PHP写入含可执行内容" "$LOG_FILE"; then
+        fail "missing close_write quarantine reason"
         return 1
     fi
 
