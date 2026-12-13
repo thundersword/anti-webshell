@@ -386,6 +386,10 @@ cmd_ensure_self() {
         exit 1
     fi
 
+    # install 不写 controlplane.conf；此处才渲染。显式传路径，便于找到 controlplane.env。
+    export WEBSHELL_INSTALL_DIR="$INSTALL_DIR"
+    export WEBSHELL_CONFIG_ROOT="$CONFIG_ROOT"
+    print_msg "渲染 controlplane（CONFIG_ROOT=$CONFIG_ROOT）…"
     "$INSTALL_DIR/render_controlplane.sh"
     systemctl enable "webshell-monitor@controlplane.service"
     systemctl restart "webshell-monitor@controlplane.service"

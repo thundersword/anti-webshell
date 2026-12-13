@@ -24,6 +24,16 @@ require_path_var() {
     local value=${2:-}
     if [ -z "$value" ]; then
         echo "错误: 未设置 $name（请写入环境变量或 controlplane.env，勿依赖代码内默认路径）" >&2
+        if [ -n "${CONTROLPLANE_ENV:-}" ]; then
+            if [ -f "$CONTROLPLANE_ENV" ]; then
+                echo "  已读取: $CONTROLPLANE_ENV（但其中无有效的 $name）" >&2
+            else
+                echo "  未找到: $CONTROLPLANE_ENV" >&2
+            fi
+        else
+            echo "  未定位到 controlplane.env（需先设 WEBSHELL_CONFIG_ROOT 或 WEBSHELL_CONTROLPLANE_ENV）" >&2
+        fi
+        echo "  期望文件: <CONFIG_PARENT>/controlplane.env  例如 /etc/webshell-monitor/controlplane.env" >&2
         exit 1
     fi
 }
