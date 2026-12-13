@@ -132,6 +132,7 @@ def investigate(anchor: dict, logs: dict) -> dict:
         "entry": entry,
         "confidence": confidence,
         "summary": _summary(entry, actor),
+        "remediations": _remediations(entry, file_path),
         "actor": actor,
         "gaps": gaps,
         "events": events,
@@ -144,7 +145,13 @@ def alert_text(timeline: dict) -> str:
     path = timeline.get("file_path") or "未知"
     if timeline.get("status") != "ok":
         reason = timeline.get("summary") or "未知"
-        return f"未能生成入侵时间线 [{site}]\n文件: {path}\n原因: {reason}\n"
+        lines = [
+            f"未能生成入侵时间线 [{site}]",
+            f"文件: {path}",
+            f"原因: {reason}",
+        ]
+        _append_remediations(lines, timeline)
+        return "\n".join(lines) + "\n"
 
     actor = timeline.get("actor") or {}
     label = CONFIDENCE_LABEL.get(timeline.get("confidence") or "", "低")
@@ -163,7 +170,19 @@ def alert_text(timeline: dict) -> str:
     gaps = [gap for gap in (timeline.get("gaps") or []) if gap]
     if gaps:
         lines.append("缺口: " + "；".join(gaps))
+    _append_remediations(lines, timeline)
     return "\n".join(lines) + "\n"
+
+
+def _append_remediations(lines: list[str], timeline: dict) -> None:
+    rem = timeline.get("remediations") or []
+    if not rem:
+        return
+    lines.append("建议:")
+    for item in rem:
+        text = (item.get("text") if isinstance(item, dict) else None) or ""
+        if text:
+            lines.append(f"- {text}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -242,6 +261,7 @@ def _failed_timeline(anchor: dict, reason: str) -> dict:
         "entry": "unknown",
         "confidence": "low",
         "summary": reason or "分析失败",
+        "remediations": _remediations("unknown", anchor.get("file_path") or ""),
         "actor": _empty_actor(),
         "gaps": [],
         "events": [],
@@ -661,6 +681,43 @@ def _actor(record, chosen, accepts, entry) -> dict:
     elif entry == "ssh" and accepts:
         actor["ip"] = _latest(accepts)["ip"]
     return actor
+
+
+def _remediations(entry: str, file_path: str) -> list[dict]:
+    items: list[dict] = []
+    seen: set[str] = set()
+
+    def add(rid: str, text: str) -> None:
+        if rid in seen or len(items) >= 6:
+            return
+        seen.add(rid)
+        items.append({"id": rid, "text": text})
+
+    entry = entry or "unknown"
+    path = (file_path or "").lower()
+
+    if entry in {"web_upload", "web_rce"}:
+        add("nginx_entry_only_php", "Nginx：收敛 enable-php，仅入口脚本（如 index.php）进 FPM")
+        add("nginx_deny_upload_php", "Nginx：对可写目录（uploads/statics/assets/theme）deny .php 执行")
+        add("review_upload_url", "核对时间线中的落盘 URL / 来源 IP，必要时加 WAF 规则")
+    elif entry == "ssh":
+        add("review_ssh_accept", "审查该次 SSH Accepted 的来源 IP 与账号，限制暴露面")
+        add("review_write_privs", "检查该账号对站点目录的写权限与 sudo")
+    elif entry == "cron":
+        add("review_crontab", "审查 root/业务 crontab 与触发 URL，禁止计划任务写 public 下 PHP")
+        add("nginx_deny_upload_php", "Nginx：对可写目录 deny .php 执行")
+    elif entry == "existing_shell":
+        add("hunt_existing_shell", "排查既有 shell/后门进程与其它落点")
+        add("nginx_deny_upload_php", "Nginx：对可写目录 deny .php 执行")
+    else:
+        add("keep_quarantine_copy", "保留隔离副本与时间线 JSON，供二次分析")
+        add("nginx_entry_only_php", "Nginx：收敛任意路径 .php 可执行（enable-php）为仅入口")
+
+    if any(seg in path for seg in ("/uploads/", "/statics/", "/static/", "/assets/", "/theme/")):
+        add("nginx_deny_prefix_php", "Nginx：对本次落点所在前缀显式 location deny .php")
+
+    add("monitor_active", "确认 webshell-monitor 对该站 active，且 QUARANTINE_PUBLIC_PHP 未关闭")
+    return items[:6]
 
 
 def _summary(entry: str, actor: dict) -> str:
