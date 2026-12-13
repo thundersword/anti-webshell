@@ -804,17 +804,21 @@ PY
 }
 
 # Quarantine asks the host launcher to run. The wrapper owns the 2h stamp.
+# Scope units inherit this process environment; env sets the triggering site
+# so hit alerts are not hard-wired to controlplane.
 launch_method_hunt_if_due() {
     [ "${HUNT_ON_QUARANTINE:-true}" = "false" ] && return 0
+    local hunt_cmd="${SCRIPT_HOME}/webshell_method_hunt.sh"
     if [ "${WEBSHELL_INVESTIGATE_DRY_RUN:-}" = "1" ]; then
-        record_investigate_command "dry-run ${SCRIPT_HOME}/webshell_method_hunt.sh"
+        record_investigate_command "dry-run HUNT_ALERT_SITE_ID=${SITE_ID} ${hunt_cmd}"
         log_message "INFO" "方法狩猎 dry-run"
         return 0
     fi
     log_message "INFO" "尝试启动方法狩猎（主机级≥2h限流）"
     systemd-run --scope --collect \
         --unit="webshell-method-hunt-$(date +%s)" \
-        "$SCRIPT_HOME/webshell_method_hunt.sh" &
+        env "HUNT_ALERT_SITE_ID=${SITE_ID}" \
+        "$hunt_cmd" &
     return 0
 }
 

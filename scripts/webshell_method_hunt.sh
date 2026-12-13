@@ -11,7 +11,66 @@ STAMP="$STATE_DIR/hunt.last_run"
 LOCK="$STATE_DIR/hunt.lock"
 LOG_ROOT="${HUNT_LOG_ROOT:-/var/log/webshell/cross-site-hunt}"
 INSTALL_DIR="${WEBSHELL_INSTALL_DIR:-$SCRIPT_HOME}"
-CONF="${WEBSHELL_INVESTIGATE_CONF:-/etc/webshell-monitor/investigate.conf}"
+DEFAULT_SITES_DIR="/etc/webshell-monitor/sites"
+
+# Same layout as load_investigate_settings / config_parent_dir: the timer sets
+# WEBSHELL_CONFIG_ROOT to the sites directory, and install writes investigate.conf
+# in that directory's parent when the root is named "sites".
+resolve_investigate_conf() {
+  if [ -n "${WEBSHELL_INVESTIGATE_CONF:-}" ]; then
+    printf '%s\n' "$WEBSHELL_INVESTIGATE_CONF"
+    return 0
+  fi
+  if [ -n "${WEBSHELL_CONFIG_ROOT:-}" ]; then
+    local root="${WEBSHELL_CONFIG_ROOT%/}"
+    if [ "$(basename "$root")" = "sites" ]; then
+      printf '%s\n' "$(dirname "$root")/investigate.conf"
+    else
+      printf '%s\n' "${root}/investigate.conf"
+    fi
+    return 0
+  fi
+  printf '%s\n' "/etc/webshell-monitor/investigate.conf"
+}
+
+sites_config_root() {
+  if [ -n "${WEBSHELL_CONFIG_ROOT:-}" ]; then
+    printf '%s\n' "${WEBSHELL_CONFIG_ROOT%/}"
+  else
+    printf '%s\n' "$DEFAULT_SITES_DIR"
+  fi
+}
+
+# HUNT_ALERT_SITE_ID (quarantine launcher) if that conf exists; else
+# controlplane; else the first *.conf in the sites directory.
+resolve_hunt_alert_site() {
+  local root=$1
+  local conf
+  if [ -n "${HUNT_ALERT_SITE_ID:-}" ] && [ -f "${root}/${HUNT_ALERT_SITE_ID}.conf" ]; then
+    printf '%s\n' "$HUNT_ALERT_SITE_ID"
+    return 0
+  fi
+  if [ -f "${root}/controlplane.conf" ]; then
+    printf '%s\n' "controlplane"
+    return 0
+  fi
+  for conf in "$root"/*.conf; do
+    if [ -f "$conf" ]; then
+      basename "$conf" .conf
+      return 0
+    fi
+  done
+  return 1
+}
+
+note_hit_alert_failure() {
+  local msg=$1
+  local dest=$2
+  echo "$msg" >&2
+  printf '%s\n' "$msg" >>"$dest" || true
+}
+
+CONF="$(resolve_investigate_conf)"
 
 HUNT_ON_QUARANTINE=true
 HUNT_MIN_INTERVAL_SEC=7200
@@ -97,11 +156,25 @@ PY
   if [ -f "$alert_file" ]; then
     # Prefer PATH so a test can stub the monitor. Installed units are not on
     # PATH and keep using the sibling script. --site is required; a host hunt
-    # has no incident id. controlplane carries the global alert channels.
+    # has no incident id. Quarantine passes HUNT_ALERT_SITE_ID; otherwise use
+    # controlplane, then whichever site conf exists.
+    sites_root="$(sites_config_root)"
+    if ! resolved="$(resolve_hunt_alert_site "$sites_root")"; then
+      note_hit_alert_failure \
+        "hunt: no site conf for hit alert under ${sites_root} (HUNT_ALERT_SITE_ID=${HUNT_ALERT_SITE_ID:-unset})" \
+        "$out/hit_alert_error.txt"
+      exit 1
+    fi
     monitor="$INSTALL_DIR/webshell_monitor.sh"
     if monitor_on_path=$(command -v webshell_monitor.sh 2>/dev/null); then
       monitor="$monitor_on_path"
     fi
-    "$monitor" --site controlplane --send-alert-file "$alert_file" || true
+    if ! WEBSHELL_CONFIG_ROOT="$sites_root" \
+        "$monitor" --site "$resolved" --send-alert-file "$alert_file"; then
+      note_hit_alert_failure \
+        "hunt: failed to send hit alert via site ${resolved} (${alert_file})" \
+        "$out/hit_alert_error.txt"
+      exit 1
+    fi
   fi
 fi
