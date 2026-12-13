@@ -43,7 +43,7 @@ WATCH_DIRS=()
 STRICT_QUARANTINE="false"
 # 临时规则：public/ 下新增 PHP 直接隔离。站点 conf 里设为 false 可关闭。
 QUARANTINE_PUBLIC_PHP="true"
-PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-1}"
+PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-2}"
 INOTIFY_PIDS=()
 INOTIFY_FIFO=""
 PRINT_WATCH_DIRS=0
@@ -1092,6 +1092,22 @@ is_new_public_php() {
     return 1
 }
 
+# Exit 0 when public-PHP temporary rule should quarantine based on content.
+public_php_has_executable_signal() {
+    local file=$1
+    local sz
+    [ -f "$file" ] || return 1
+    [ -r "$file" ] || return 1
+    sz=$(wc -c <"$file" | tr -d ' ')
+    if [ "${sz:-0}" -gt 0 ] && grep -qiE '<\?php|<\?=|<script[[:space:]]+language=["'\'']?php["'\'']?' "$file" 2>/dev/null; then
+        return 0
+    fi
+    if match_content_rules "$file"; then
+        return 0
+    fi
+    return 1
+}
+
 # Track a file that was not quarantined automatically.
 # Arg 2 is 1 to quarantine first. Prints incident=<id> on success.
 manual_investigate() {
@@ -1144,18 +1160,23 @@ handle_create() {
         return 0
     fi
     if is_new_public_php "$file"; then
-        local reason="临时规则: public目录新增PHP文件"
         log_message "WARNING" "临时规则命中，public目录新增PHP: $file"
         sleep "$PUBLIC_PHP_QUARANTINE_DELAY"
-        if [ -f "$file" ]; then
-            if should_send_create_alert "$file"; then
-                quarantine_file "$file" "$reason"
-                mark_create_alert_sent "$file"
-            else
-                quarantine_file "$file" "$reason" "no_alert"
-            fi
+        if [ ! -f "$file" ]; then
             return 0
         fi
+        if ! public_php_has_executable_signal "$file"; then
+            log_message "INFO" "public PHP 创建已软放行，等待写入再判: $file"
+            return 0
+        fi
+        local reason="临时规则: public目录新增PHP文件"
+        if should_send_create_alert "$file"; then
+            quarantine_file "$file" "$reason"
+            mark_create_alert_sent "$file"
+        else
+            quarantine_file "$file" "$reason" "no_alert"
+        fi
+        return 0
     fi
     if is_whitelisted "$file"; then
         local img_ext=""
@@ -2020,6 +2041,35 @@ run_self_test_public_php() {
     fi
     if ! grep -q '^---ALERT---' "$self_test_alerts_log"; then
         fail "public php did not alert"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    empty="$PROJECT_DIR/public/statics/poster/.thumb.php"
+    mkdir -p "$(dirname "$empty")"
+    : >"$empty"
+    handle_create "$empty"
+    if [ ! -f "$empty" ]; then
+        fail "empty public php was quarantined"
+        return 1
+    fi
+    if ! grep -q "软放行" "$LOG_FILE"; then
+        fail "empty public php missing soft-allow log"
+        return 1
+    fi
+    if grep -q '^---ALERT---' "$self_test_alerts_log"; then
+        fail "empty public php sent quarantine alert"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    binaryish="$PROJECT_DIR/public/statics/poster/.sess.php"
+    printf 'JFIF\x00\x01not-php\n' >"$binaryish"
+    handle_create "$binaryish"
+    if [ ! -f "$binaryish" ]; then
+        fail "non-php-marker public file was quarantined"
         return 1
     fi
 
