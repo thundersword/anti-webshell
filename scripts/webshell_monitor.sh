@@ -1222,9 +1222,20 @@ handle_create() {
         return 0
     fi
 
-    # Non-whitelist disguised images / PHAR-as-jpg (shared detector).
+    # Non-whitelist images: empty create is often still being written (CRMEB
+    # file_put_contents). Defer threat quarantine to close_write. Real images
+    # are silent (log only) — do not push "监控目录新增文件".
     if image_extension_of "$file" >/dev/null; then
         sleep 1
+        if [ ! -f "$file" ]; then
+            return 0
+        fi
+        local img_sz
+        img_sz=$(wc -c <"$file" | tr -d ' ')
+        if [ "${img_sz:-0}" -eq 0 ]; then
+            log_message "INFO" "图片创建未完成，等待写入再判: $file"
+            return 0
+        fi
         if detect_file_threat "$file"; then
             local reason="${LAST_HIT_DETAIL:-伪装图片/PHAR特征}"
             log_message "WARNING" "监控目录伪装图片: $file rule=${LAST_HIT_RULE_ID:-unknown}"
@@ -1236,6 +1247,8 @@ handle_create() {
             fi
             return 0
         fi
+        log_message "INFO" "监控目录新增图片已放行: $file"
+        return 0
     fi
 
     local is_dangerous=0
@@ -1617,6 +1630,19 @@ handle_modify() {
         fi
         return 0
     fi
+
+    # Image threat after deferred empty create (or late write of polyglot/PHAR).
+    if image_extension_of "$file" >/dev/null && [ -f "$file" ] && detect_file_threat "$file"; then
+        local reason="${LAST_HIT_DETAIL:-伪装图片/PHAR特征}"
+        log_message "WARNING" "监控目录伪装图片(写入后): $file rule=${LAST_HIT_RULE_ID:-unknown}"
+        if should_send_create_alert "$file"; then
+            quarantine_file "$file" "$reason"
+            mark_create_alert_sent "$file"
+        else
+            quarantine_file "$file" "$reason" "no_alert"
+        fi
+        return 0
+    fi
 }
 
 generate_report() {
@@ -1765,6 +1791,74 @@ run_self_test_create_alert() {
     alert_count=$(grep -c '^---ALERT---' "$self_test_alerts_log" || true)
     if [ "$alert_count" -ne 1 ]; then
         echo "FAIL: whitelist should not add alerts, got $alert_count" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+
+    WHITELIST_DIRS=()
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    local empty_jpg real_jpg fake_jpg
+    empty_jpg="$PROJECT_DIR/empty.jpg"
+    : >"$empty_jpg"
+    handle_create "$empty_jpg"
+    if [ ! -f "$empty_jpg" ]; then
+        echo "FAIL: empty jpg was quarantined on create" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! grep -q "图片创建未完成，等待写入再判" "$LOG_FILE"; then
+        echo "FAIL: empty jpg missing defer log" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if [ -s "$self_test_alerts_log" ]; then
+        echo "FAIL: empty jpg sent an alert" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+
+    printf '\377\330\377\340<?php echo 1;\n' >"$empty_jpg"
+    handle_modify "$empty_jpg"
+    if [ -f "$empty_jpg" ]; then
+        echo "FAIL: polyglot after empty create was not quarantined on close_write" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    real_jpg="$PROJECT_DIR/ok.jpg"
+    printf '\377\330\377\340real-image-bytes' >"$real_jpg"
+    handle_create "$real_jpg"
+    if [ ! -f "$real_jpg" ]; then
+        echo "FAIL: real jpg was quarantined" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if ! grep -q "监控目录新增图片已放行" "$LOG_FILE"; then
+        echo "FAIL: real jpg missing silent allow log" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if grep -q "监控目录新增文件: $real_jpg" "$LOG_FILE"; then
+        echo "FAIL: real jpg hit generic create warning" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    if [ -s "$self_test_alerts_log" ]; then
+        echo "FAIL: real jpg sent a push alert" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    fake_jpg="$PROJECT_DIR/shell.jpg"
+    printf '<?php echo 1;\n' >"$fake_jpg"
+    handle_create "$fake_jpg"
+    if [ -f "$fake_jpg" ]; then
+        echo "FAIL: php-as-jpg was left in place" >&2
         rm -rf "$tmp"
         return 1
     fi

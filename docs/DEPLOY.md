@@ -312,6 +312,8 @@ sudo nginx -t && sudo systemctl reload nginx
    - 在非白名单目录放入含 `eval(` 的 `.php`：先收到「已隔离」，再收到带 IP 与进程的第二条告警（日志可用时）
    - 事件页点开该行能看到时间线；分析失败时看到原因而不是空抽屉
    - 非白名单目录创建普通 `.txt`（无恶意特征）→ 引擎日志含「监控目录新增文件」，并触发告警
+   - 真实 `.jpg`/`.png` 新建 → 只 INFO「新增图片已放行」，不推送；空图片 CREATE 不隔离
+   - CRMEB：确认 `<site>.whitelist` 含 `…/public/uploads`（新 Profile 默认有；旧站需补一行后 `systemctl restart webshell-monitor@<id>`）
    - 修改关键文件 → 自动恢复（`AUTO_RESTORE=true`）
 
 ## 10. 日常运维
