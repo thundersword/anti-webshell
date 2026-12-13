@@ -147,7 +147,7 @@ cat > "$TMP/incidents/blog/20261124T034211Z_ab12cd34.json" << 'EOF'
   "sha256": "abc",
   "reason": "临时规则",
   "actor": {"ip": "1.2.3.4"},
-  "remediations": [{"id": "x", "text": "deny php"}]
+  "remediations": ["skip-me", {"id": "x", "text": "deny php"}, 1]
 }
 EOF
 cat > "$TMP/bin/incident_method_hunt.sh" << 'EOF'
@@ -262,5 +262,41 @@ assert d.get("residual_zero_note") in ("", None)
 print("hits note ok")
 PY
 grep -q -- '--site blog --send-alert-file ' "$HUNT_ALERT_LOG"
+grep -q 'skip-me' "$out/REPORT.md" && { echo "FAIL: non-dict remediation was rendered"; exit 1; }
+
+# A non-object timeline must not abort enrich before residual hit alerts.
+printf '%s\n' '[]' > "$TMP/incidents/blog/bad_timeline.json"
+export HUNT_TRIGGER_INCIDENT_ID=bad_timeline
+export HUNT_TRIGGER_SITE_ID=blog
+export HUNT_OUT_SUFFIX=_badtl
+: >"$HUNT_ALERT_LOG"
+mark=$(mktemp "$TMP/mark.XXXX")
+bash "$ROOT/scripts/webshell_method_hunt.sh" --force >"$TMP/badtl.out" 2>"$TMP/badtl.err"
+out=$(find "$TMP/log" -mindepth 1 -maxdepth 1 -type d -name '*_badtl' -newer "$mark" | head -1)
+test -n "$out" || { echo "FAIL: non-object timeline hunt produced no output dir"; exit 1; }
+grep -q 'hunt: enrich failed' "$TMP/badtl.err" && {
+  echo "FAIL: non-object timeline aborted enrich: $(cat "$TMP/badtl.err")"
+  exit 1
+}
+grep -q '残留命中' "$out/hit_alert.txt" || {
+  echo "FAIL: non-object timeline skipped hit alert: $(cat "$TMP/badtl.err") $(ls -la "$out")"
+  exit 1
+}
+python3 - "$out/summary.json" << 'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d["trigger"]["timeline_pending"] is True, d["trigger"]
+assert d["trigger"]["incident_key"] == {}, d["trigger"]
+assert d.get("suspect_php")==1
+print("non-object timeline ok")
+PY
+grep -q '时间线尚未就绪' "$out/REPORT.md" || {
+  echo "FAIL: non-object timeline report not pending: $(cat "$out/REPORT.md")"
+  exit 1
+}
+grep -q -- '--site blog --send-alert-file ' "$HUNT_ALERT_LOG" || {
+  echo "FAIL: non-object timeline did not send residual hit alert: $(cat "$HUNT_ALERT_LOG")"
+  exit 1
+}
 
 echo OK

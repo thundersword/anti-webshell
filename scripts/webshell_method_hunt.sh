@@ -134,7 +134,8 @@ out="$LOG_ROOT/${ts}${suffix}"
 "$INSTALL_DIR/incident_method_hunt.sh" --out "$out"
 
 # Purpose and optional quarantine trigger are hunt metadata, not scan results.
-python3 - "$out" <<'PY'
+# A failure here must not skip residual hit alerts that follow.
+python3 - "$out" <<'PY' || echo "hunt: enrich failed" >&2
 import json, os, sys, time
 from pathlib import Path
 
@@ -143,7 +144,9 @@ summary_path = out / "summary.json"
 report_path = out / "REPORT.md"
 data = {}
 if summary_path.is_file():
-    data = json.loads(summary_path.read_text(encoding="utf-8"))
+    loaded = json.loads(summary_path.read_text(encoding="utf-8"))
+    if isinstance(loaded, dict):
+        data = loaded
 data["purpose"] = "residual_scan"
 data["purpose_note"] = (
     "活目录残留/横向巡检，不是本次手法分析。"
@@ -176,7 +179,12 @@ if inc and site:
         if tpath.is_file():
             try:
                 tl = json.loads(tpath.read_text(encoding="utf-8"))
+                if not isinstance(tl, dict):
+                    # Present but not a timeline object: pending, empty key.
+                    break
                 pending = False
+                actor = tl.get("actor") or {}
+                rems = tl.get("remediations") or []
                 key = {
                     "entry": tl.get("entry"),
                     "confidence": tl.get("confidence"),
@@ -185,8 +193,8 @@ if inc and site:
                     "quarantine_path": tl.get("quarantine_path"),
                     "sha256": tl.get("sha256"),
                     "reason": tl.get("reason"),
-                    "actor": tl.get("actor") or {},
-                    "remediations": tl.get("remediations") or [],
+                    "actor": actor if isinstance(actor, dict) else {},
+                    "remediations": rems if isinstance(rems, list) else [],
                 }
                 break
             except (OSError, json.JSONDecodeError):
@@ -223,8 +231,14 @@ if data.get("trigger"):
         extra.append(f"- entry: `{ik.get('entry')}` confidence: `{ik.get('confidence')}`\n")
         extra.append(f"- summary: {ik.get('summary')}\n")
         extra.append("\n### 基础加固（来自时间线）\n\n")
-        for item in ik.get("remediations") or []:
-            extra.append(f"- {item.get('text')}\n")
+        rems = ik.get("remediations") or []
+        if isinstance(rems, list):
+            for item in rems:
+                if not isinstance(item, dict):
+                    continue
+                text = item.get("text") or ""
+                if text:
+                    extra.append(f"- {text}\n")
 text = report_path.read_text(encoding="utf-8") if report_path.is_file() else ""
 report_path.write_text("".join(extra) + "\n" + text, encoding="utf-8")
 PY
