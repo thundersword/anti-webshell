@@ -131,6 +131,9 @@ prepare_investigate_conf() {
 DEFAULT_ACCESS_LOG="$access"
 AUTH_LOG="/var/log/auth.log"
 AUDIT_LOG="/var/log/audit/audit.log"
+HUNT_ON_QUARANTINE=true
+HUNT_MIN_INTERVAL_SEC=7200
+HUNT_ALERT_ON_HITS=true
 EOF
 }
 
@@ -167,10 +170,12 @@ cmd_install() {
     cp "$SCRIPT_HOME/webshell_investigate.py" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/alert_digest.sh" "$INSTALL_DIR/"
     cp "$SCRIPT_HOME/incident_method_hunt.sh" "$INSTALL_DIR/"
+    cp "$SCRIPT_HOME/webshell_method_hunt.sh" "$INSTALL_DIR/"
     chmod +x "$INSTALL_DIR"/*.sh
     chmod +x "$INSTALL_DIR/sync_audit.sh"
     chmod +x "$INSTALL_DIR/webshell_investigate.sh"
     chmod +x "$INSTALL_DIR/incident_method_hunt.sh"
+    chmod +x "$INSTALL_DIR/webshell_method_hunt.sh"
 
     mkdir -p "$INSTALL_DIR/profiles" "$INSTALL_DIR/rules"
     cp -a "$SCRIPT_HOME/profiles/." "$INSTALL_DIR/profiles/"

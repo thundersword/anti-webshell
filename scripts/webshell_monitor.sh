@@ -41,9 +41,9 @@ WHITELIST_DIRS=()
 WATCH_DIRS_FILE=""
 WATCH_DIRS=()
 STRICT_QUARANTINE="false"
-# 临时规则：public/ 下新增 PHP 直接隔离。站点 conf 里设为 false 可关闭。
+# 临时规则：public/ 下 PHP 软门（create 无信号软放行，close_write 有信号隔离）。站点 conf 里设为 false 可关闭。
 QUARANTINE_PUBLIC_PHP="true"
-PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-1}"
+PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-2}"
 INOTIFY_PIDS=()
 INOTIFY_FIFO=""
 PRINT_WATCH_DIRS=0
@@ -328,6 +328,9 @@ send_alert_from_file() {
     case "$first" in
         入侵路径*)
             subject="入侵路径 [$SITE_ID]"
+            ;;
+        *跨站狩猎*)
+            subject="跨站狩猎命中 [$SITE_ID]"
             ;;
         *)
             subject="未能生成入侵时间线 [$SITE_ID]"
@@ -676,6 +679,7 @@ load_investigate_settings() {
             DEFAULT_ACCESS_LOG) DEFAULT_ACCESS_LOG_RESOLVED=$value ;;
             AUTH_LOG) AUTH_LOG_RESOLVED=$value ;;
             AUDIT_LOG) AUDIT_LOG_RESOLVED=$value ;;
+            HUNT_ON_QUARANTINE) HUNT_ON_QUARANTINE=$value ;;
         esac
     done < "$conf"
     AUTH_LOG_RESOLVED="${AUTH_LOG_RESOLVED:-/var/log/auth.log}"
@@ -799,6 +803,25 @@ PY
     return 0
 }
 
+# Quarantine asks the host launcher to run. The wrapper owns the 2h stamp.
+# Scope units inherit this process environment; env sets the triggering site
+# so hit alerts are not hard-wired to controlplane.
+launch_method_hunt_if_due() {
+    [ "${HUNT_ON_QUARANTINE:-true}" = "false" ] && return 0
+    local hunt_cmd="${SCRIPT_HOME}/webshell_method_hunt.sh"
+    if [ "${WEBSHELL_INVESTIGATE_DRY_RUN:-}" = "1" ]; then
+        record_investigate_command "dry-run HUNT_ALERT_SITE_ID=${SITE_ID} ${hunt_cmd}"
+        log_message "INFO" "方法狩猎 dry-run"
+        return 0
+    fi
+    log_message "INFO" "尝试启动方法狩猎（主机级≥2h限流）"
+    systemd-run --scope --collect \
+        --unit="webshell-method-hunt-$(date +%s)" \
+        env "HUNT_ALERT_SITE_ID=${SITE_ID}" \
+        "$hunt_cmd" &
+    return 0
+}
+
 quarantine_file() {
     local file=$1
     local reason=$2
@@ -825,6 +848,7 @@ quarantine_file() {
         log_message "CRITICAL" "文件已隔离: $file -> $quarantine_path incident=$incident_id"
         log_message "CRITICAL" "隔离原因: $reason"
         launch_investigation "$file" "$quarantine_path" "$reason" "$incident_id" "$event_time" || true
+        launch_method_hunt_if_due || true
 
         if [ "$alert_mode" != "no_alert" ]; then
             local alert_msg
@@ -1092,6 +1116,22 @@ is_new_public_php() {
     return 1
 }
 
+# Exit 0 when public-PHP temporary rule should quarantine based on content.
+public_php_has_executable_signal() {
+    local file=$1
+    local sz
+    [ -f "$file" ] || return 1
+    [ -r "$file" ] || return 1
+    sz=$(wc -c <"$file" | tr -d ' ')
+    if [ "${sz:-0}" -gt 0 ] && grep -qiE '<\?php|<\?=|<script[[:space:]]+language=["'\'']?php["'\'']?' "$file" 2>/dev/null; then
+        return 0
+    fi
+    if match_content_rules "$file"; then
+        return 0
+    fi
+    return 1
+}
+
 # Track a file that was not quarantined automatically.
 # Arg 2 is 1 to quarantine first. Prints incident=<id> on success.
 manual_investigate() {
@@ -1144,18 +1184,23 @@ handle_create() {
         return 0
     fi
     if is_new_public_php "$file"; then
-        local reason="临时规则: public目录新增PHP文件"
         log_message "WARNING" "临时规则命中，public目录新增PHP: $file"
         sleep "$PUBLIC_PHP_QUARANTINE_DELAY"
-        if [ -f "$file" ]; then
-            if should_send_create_alert "$file"; then
-                quarantine_file "$file" "$reason"
-                mark_create_alert_sent "$file"
-            else
-                quarantine_file "$file" "$reason" "no_alert"
-            fi
+        if [ ! -f "$file" ]; then
             return 0
         fi
+        if ! public_php_has_executable_signal "$file"; then
+            log_message "INFO" "public PHP 创建已软放行，等待写入再判: $file"
+            return 0
+        fi
+        local reason="临时规则: public目录新增PHP文件"
+        if should_send_create_alert "$file"; then
+            quarantine_file "$file" "$reason"
+            mark_create_alert_sent "$file"
+        else
+            quarantine_file "$file" "$reason" "no_alert"
+        fi
+        return 0
     fi
     if is_whitelisted "$file"; then
         local img_ext=""
@@ -1514,6 +1559,8 @@ handle_modify() {
     fi
     local critical_file
 
+    # bash 3.2 + set -u: empty "${arr[@]}" is unbound
+    if [ "${#CRITICAL_FILES[@]}" -gt 0 ]; then
     for critical_file in "${CRITICAL_FILES[@]}"; do
         if [ "$file" == "$critical_file" ]; then
             log_message "CRITICAL" "检测到关键文件被修改: $file"
@@ -1557,6 +1604,19 @@ handle_modify() {
             return
         fi
     done
+    fi
+
+    if is_new_public_php "$file" && [ -f "$file" ] && public_php_has_executable_signal "$file"; then
+        local reason="临时规则: public目录PHP写入含可执行内容"
+        log_message "WARNING" "临时规则命中，public目录PHP写入: $file"
+        if should_send_create_alert "$file"; then
+            quarantine_file "$file" "$reason"
+            mark_create_alert_sent "$file"
+        else
+            quarantine_file "$file" "$reason" "no_alert"
+        fi
+        return 0
+    fi
 }
 
 generate_report() {
@@ -2022,6 +2082,45 @@ run_self_test_public_php() {
         fail "public php did not alert"
         return 1
     fi
+    if ! grep -q 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG"; then
+        fail "public php quarantine did not record method hunt"
+        return 1
+    fi
+    hunt_lines=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    empty="$PROJECT_DIR/public/statics/poster/.thumb.php"
+    mkdir -p "$(dirname "$empty")"
+    : >"$empty"
+    handle_create "$empty"
+    if [ ! -f "$empty" ]; then
+        fail "empty public php was quarantined"
+        return 1
+    fi
+    if ! grep -q "软放行" "$LOG_FILE"; then
+        fail "empty public php missing soft-allow log"
+        return 1
+    fi
+    if grep -q '^---ALERT---' "$self_test_alerts_log"; then
+        fail "empty public php sent quarantine alert"
+        return 1
+    fi
+    hunt_after=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    if [ "$hunt_after" != "$hunt_lines" ]; then
+        fail "soft-allow triggered method hunt"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    binaryish="$PROJECT_DIR/public/statics/poster/.sess.php"
+    printf 'JFIF\x00\x01not-php\n' >"$binaryish"
+    handle_create "$binaryish"
+    if [ ! -f "$binaryish" ]; then
+        fail "non-php-marker public file was quarantined"
+        return 1
+    fi
 
     : >"$LOG_FILE"
     nested="$PROJECT_DIR/public/uploads/a.php"
@@ -2105,6 +2204,45 @@ run_self_test_public_php() {
     fi
     if grep -q "临时规则命中" "$LOG_FILE"; then
         fail "rule off still logged a hit"
+        return 1
+    fi
+
+    : >"$LOG_FILE"
+    : >"$self_test_alerts_log"
+    QUARANTINE_PUBLIC_PHP="true"
+    follow="$PROJECT_DIR/public/statics/poster/.thumb2.php"
+    mkdir -p "$(dirname "$follow")"
+    : >"$follow"
+    handle_create "$follow"
+    if [ ! -f "$follow" ]; then
+        fail "follow-up setup: empty file was quarantined on create"
+        return 1
+    fi
+    printf '<?php echo 1;\n' >"$follow"
+    handle_modify "$follow"
+    if [ -f "$follow" ]; then
+        fail "public php write after soft-allow was not quarantined"
+        return 1
+    fi
+    if ! grep -q "public目录PHP写入含可执行内容" "$LOG_FILE"; then
+        fail "missing close_write quarantine reason"
+        return 1
+    fi
+
+    printf '%s\n' 'HUNT_ON_QUARANTINE=false' >"$tmp/hunt-off.conf"
+    WEBSHELL_INVESTIGATE_CONF="$tmp/hunt-off.conf"
+    hunt_before=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    : >"$LOG_FILE"
+    gated="$PROJECT_DIR/public/gated.php"
+    printf '<?php echo 8;\n' >"$gated"
+    handle_create "$gated"
+    if [ -f "$gated" ]; then
+        fail "hunt disabled left public php in place"
+        return 1
+    fi
+    hunt_after_off=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    if [ "$hunt_after_off" != "$hunt_before" ]; then
+        fail "HUNT_ON_QUARANTINE=false still recorded method hunt"
         return 1
     fi
 
