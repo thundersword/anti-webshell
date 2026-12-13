@@ -27,6 +27,8 @@ sudo bash /opt/webshell_monitor/incident_method_hunt.sh \
 
 `manage_sites.sh install` 会安装脚本并启用每日 `webshell-cross-site-hunt.timer`，报告目录：`/var/log/webshell/cross-site-hunt/`。
 
+「入侵结论」是手法时间线加上 `remediations`。`cross-site-hunt` 是残留扫描；隔离触发时报告可带可选 `trigger`（`timeline_path` + `incident_key`），供外部工具读取。每日 timer 不写 `trigger`。
+
 ## 快速开始
 
 ```bash
