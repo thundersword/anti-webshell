@@ -41,7 +41,7 @@ WHITELIST_DIRS=()
 WATCH_DIRS_FILE=""
 WATCH_DIRS=()
 STRICT_QUARANTINE="false"
-# 临时规则：public/ 下新增 PHP 直接隔离。站点 conf 里设为 false 可关闭。
+# 临时规则：public/ 下 PHP 软门（create 无信号软放行，close_write 有信号隔离）。站点 conf 里设为 false 可关闭。
 QUARANTINE_PUBLIC_PHP="true"
 PUBLIC_PHP_QUARANTINE_DELAY="${PUBLIC_PHP_QUARANTINE_DELAY:-2}"
 INOTIFY_PIDS=()

@@ -12,7 +12,7 @@
 | # | 真实手法 | 现有能力 | 缺口 |
 |---|----------|----------|------|
 | 1 | 污染 `jquery.min.js` 植入 `isfirstvisited` / `88ayx.cc` | `INTEGRITY_REL_PATHS` + `js_ioc.rules`；CRITICAL 路径不豁免 vendor | 已进引擎 |
-| 2 | `public/assets/**/*.php`、`caches/*.php`、`theme/*.php` | `QUARANTINE_PUBLIC_PHP` + `WEB_EXECUTABLE_GLOBS` | 已进引擎（create）；改已有非 CRITICAL PHP 仍靠 IOC |
+| 2 | `public/assets/**/*.php`、`caches/*.php`、`theme/*.php` | `QUARANTINE_PUBLIC_PHP` + `WEB_EXECUTABLE_GLOBS` | 已进引擎：create 软放行（无标记）+ close_write 有信号隔离；非该规则路径的已有 PHP 改写仍靠 IOC |
 | 3 | `.user.ini` 写 `open_basedir=/` | 点文件匹配 + HTML CRITICAL 规则 | 已进引擎 |
 | 4 | `index.stml` / SEO HTML + `sjbfa522.com/ky.js` | `stml` 扩展名 + IOC | 已进引擎 |
 | 5 | 同款马 `I LOVE YOU EVERDAY` / `website_=bypassOpenBasedir` | 已并入 `php_webshell.rules` | 已进引擎 |
@@ -57,7 +57,7 @@
 - [x] `.user.ini` / `.htaccess` / `*.stml` 在监控范围内  
 - [x] `/www/wwwlogs` 删除事件有 audit key（`webshell_log_tamper`）  
 - [ ] CRMEB 已升级/补丁，`adminapi/crud` 不可未授权执行代码（P2）  
-- [ ] 跑一遍 `scripts/incident_method_hunt.sh`（或 timer）并保留报告  
+- [ ] 跑一遍 `scripts/incident_method_hunt.sh`（或 timer，或隔离触发的 `webshell_method_hunt.sh`）并保留报告  
 
 ---
 
@@ -66,4 +66,4 @@
 仓库内：`scripts/incident_method_hunt.sh`
 
 用途：在 Ubuntu 生产机上**狩猎 + 追踪手法**（静态 IOC、跨站日志关联、日志缺口、Nginx 风险、时间线线索），输出可直接用于制定防护方案的 Markdown/JSON 报告。  
-**不替代** inotify 实时引擎，而是「取证/巡检/补盲」层。安装后由 `webshell-cross-site-hunt.timer` 每日触发，报告目录：`/var/log/webshell/cross-site-hunt/`。隔离成功后也会异步触发同一次狩猎，替代原先仅靠手工或 timer 的事后排查，仍受 2 小时上限约束。
+**不替代** inotify 实时引擎，而是「取证/巡检/补盲」层。安装后由 `webshell-cross-site-hunt.timer` 每日触发，报告目录：`/var/log/webshell/cross-site-hunt/`。隔离成功后会另起一次 `webshell_method_hunt.sh`（与 timer 共用 2 小时时间戳，不是 timer 同一进程），替代原先仅靠手工或 timer 的事后排查。
