@@ -53,6 +53,7 @@ assert anchor["reason"] == "手动追踪"
 PY
 grep -q 'systemd-run' "$TMP/commands.log" && { echo "FAIL: dry-run called systemd-run"; exit 1; }
 grep -q 'dry-run' "$TMP/commands.log"
+grep -q 'webshell_method_hunt.sh' "$TMP/commands.log" && { echo "FAIL: track-only launched method hunt"; exit 1; }
 
 if run_investigate --investigate "$TMP/outside/c.jpg" >"$TMP/outside.out" 2>"$TMP/outside.err"; then
   echo "FAIL: path outside the site was accepted" >&2
@@ -75,7 +76,10 @@ grep -q '^incident=' "$TMP/quarantine.out"
 [ ! -f "$TMP/www/uploads/b.jpg" ]
 [ "$(find "$TMP/quarantine" -type f | wc -l | tr -d ' ')" -ge 1 ]
 AFTER="$(wc -l < "$TMP/commands.log" | tr -d ' ')"
-[ "$((AFTER - BEFORE))" -eq 1 ]
+[ "$((AFTER - BEFORE))" -eq 2 ]
+tail -n +"$((BEFORE + 1))" "$TMP/commands.log" | grep -q 'webshell_investigate.sh'
+tail -n +"$((BEFORE + 1))" "$TMP/commands.log" | grep -q 'webshell_method_hunt.sh'
+grep -q 'systemd-run' "$TMP/commands.log" && { echo "FAIL: dry-run called systemd-run"; exit 1; }
 if [ -s "$TMP/alerts.log" ]; then
   echo "FAIL: manual quarantine should not send_alert" >&2
   cat "$TMP/alerts.log" >&2

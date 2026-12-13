@@ -329,6 +329,9 @@ send_alert_from_file() {
         入侵路径*)
             subject="入侵路径 [$SITE_ID]"
             ;;
+        *跨站狩猎*)
+            subject="跨站狩猎命中 [$SITE_ID]"
+            ;;
         *)
             subject="未能生成入侵时间线 [$SITE_ID]"
             ;;
@@ -676,6 +679,7 @@ load_investigate_settings() {
             DEFAULT_ACCESS_LOG) DEFAULT_ACCESS_LOG_RESOLVED=$value ;;
             AUTH_LOG) AUTH_LOG_RESOLVED=$value ;;
             AUDIT_LOG) AUDIT_LOG_RESOLVED=$value ;;
+            HUNT_ON_QUARANTINE) HUNT_ON_QUARANTINE=$value ;;
         esac
     done < "$conf"
     AUTH_LOG_RESOLVED="${AUTH_LOG_RESOLVED:-/var/log/auth.log}"
@@ -799,6 +803,21 @@ PY
     return 0
 }
 
+# Quarantine asks the host launcher to run. The wrapper owns the 2h stamp.
+launch_method_hunt_if_due() {
+    [ "${HUNT_ON_QUARANTINE:-true}" = "false" ] && return 0
+    if [ "${WEBSHELL_INVESTIGATE_DRY_RUN:-}" = "1" ]; then
+        record_investigate_command "dry-run ${SCRIPT_HOME}/webshell_method_hunt.sh"
+        log_message "INFO" "方法狩猎 dry-run"
+        return 0
+    fi
+    log_message "INFO" "尝试启动方法狩猎（主机级≥2h限流）"
+    systemd-run --scope --collect \
+        --unit="webshell-method-hunt-$(date +%s)" \
+        "$SCRIPT_HOME/webshell_method_hunt.sh" &
+    return 0
+}
+
 quarantine_file() {
     local file=$1
     local reason=$2
@@ -825,6 +844,7 @@ quarantine_file() {
         log_message "CRITICAL" "文件已隔离: $file -> $quarantine_path incident=$incident_id"
         log_message "CRITICAL" "隔离原因: $reason"
         launch_investigation "$file" "$quarantine_path" "$reason" "$incident_id" "$event_time" || true
+        launch_method_hunt_if_due || true
 
         if [ "$alert_mode" != "no_alert" ]; then
             local alert_msg
@@ -2058,6 +2078,11 @@ run_self_test_public_php() {
         fail "public php did not alert"
         return 1
     fi
+    if ! grep -q 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG"; then
+        fail "public php quarantine did not record method hunt"
+        return 1
+    fi
+    hunt_lines=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
 
     : >"$LOG_FILE"
     : >"$self_test_alerts_log"
@@ -2075,6 +2100,11 @@ run_self_test_public_php() {
     fi
     if grep -q '^---ALERT---' "$self_test_alerts_log"; then
         fail "empty public php sent quarantine alert"
+        return 1
+    fi
+    hunt_after=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    if [ "$hunt_after" != "$hunt_lines" ]; then
+        fail "soft-allow triggered method hunt"
         return 1
     fi
 
@@ -2192,6 +2222,23 @@ run_self_test_public_php() {
     fi
     if ! grep -q "public目录PHP写入含可执行内容" "$LOG_FILE"; then
         fail "missing close_write quarantine reason"
+        return 1
+    fi
+
+    printf '%s\n' 'HUNT_ON_QUARANTINE=false' >"$tmp/hunt-off.conf"
+    WEBSHELL_INVESTIGATE_CONF="$tmp/hunt-off.conf"
+    hunt_before=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    : >"$LOG_FILE"
+    gated="$PROJECT_DIR/public/gated.php"
+    printf '<?php echo 8;\n' >"$gated"
+    handle_create "$gated"
+    if [ -f "$gated" ]; then
+        fail "hunt disabled left public php in place"
+        return 1
+    fi
+    hunt_after_off=$(grep -c 'webshell_method_hunt.sh' "$WEBSHELL_INVESTIGATE_COMMAND_LOG" || true)
+    if [ "$hunt_after_off" != "$hunt_before" ]; then
+        fail "HUNT_ON_QUARANTINE=false still recorded method hunt"
         return 1
     fi
 

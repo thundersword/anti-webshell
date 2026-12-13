@@ -7,6 +7,8 @@ Type=oneshot
 User=root
 WorkingDirectory=@WEBSHELL_INSTALL_DIR@
 Environment=WEBSHELL_CONFIG_ROOT=@WEBSHELL_CONFIG_ROOT@
-# Reports land under /var/log/webshell/cross-site-hunt/<timestamp>/
-ExecStart=/bin/bash -c 'ts=$(date +%%Y%%m%%d_%%H%%M%%S); exec @WEBSHELL_INSTALL_DIR@/incident_method_hunt.sh --out /var/log/webshell/cross-site-hunt/$ts'
+Environment=HUNT_OUT_SUFFIX=_timer
+# Shared hunt.last_run with quarantine launches. Do not pass --force.
+# Reports land under /var/log/webshell/cross-site-hunt/<timestamp>_timer
+ExecStart=@WEBSHELL_INSTALL_DIR@/webshell_method_hunt.sh
 Nice=10
