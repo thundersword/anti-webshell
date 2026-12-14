@@ -14,44 +14,135 @@ CONFIG_ROOT="${WEBSHELL_CONFIG_ROOT:-}"
 SITE_ID=""
 SCRIPT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# When CLI is run under sudo without -E, WEBSHELL_CONFIG_ROOT is stripped.
-# install writes engine.env beside the script; systemd unit also embeds the path.
-resolve_config_root() {
-    if [ -n "${CONFIG_ROOT:-}" ]; then
-        return 0
+# Strip optional quotes/whitespace from KEY=value style assignments.
+_config_root_unquote() {
+    local val=$1
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    val="${val#\"}"
+    val="${val%\"}"
+    val="${val#\'}"
+    val="${val%\'}"
+    printf '%s\n' "$val"
+}
+
+# Read WEBSHELL_CONFIG_ROOT= from a dotenv-style file (first match).
+_config_root_from_file() {
+    local file=$1 line val
+    [ -f "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            ''|\#*) continue ;;
+            WEBSHELL_CONFIG_ROOT=*)
+                val=$(_config_root_unquote "${line#WEBSHELL_CONFIG_ROOT=}")
+                if [ -n "$val" ]; then
+                    printf '%s\n' "$val"
+                    return 0
+                fi
+                ;;
+        esac
+    done < "$file"
+    return 1
+}
+
+# Append unique non-empty path to CONFIG_ROOT_CANDIDATES.
+_config_root_add_candidate() {
+    local c=$1 x
+    c=$(_config_root_unquote "$c")
+    [ -n "$c" ] || return 0
+    c="${c%/}"
+    for x in "${CONFIG_ROOT_CANDIDATES[@]+"${CONFIG_ROOT_CANDIDATES[@]}"}"; do
+        [ "$x" = "$c" ] && return 0
+    done
+    CONFIG_ROOT_CANDIDATES+=("$c")
+}
+
+# Collect possible sites dirs. Controlplane may use backend/.env while systemd
+# still points at a stale /etc/webshell-monitor/sites from an older install.
+collect_config_root_candidates() {
+    local site=${1:-} env_file unit raw show val parent be
+    CONFIG_ROOT_CANDIDATES=()
+
+    [ -n "${CONFIG_ROOT:-}" ] && _config_root_add_candidate "$CONFIG_ROOT"
+    [ -n "${WEBSHELL_CONFIG_ROOT:-}" ] && _config_root_add_candidate "$WEBSHELL_CONFIG_ROOT"
+
+    env_file="$SCRIPT_HOME/engine.env"
+    if val=$(_config_root_from_file "$env_file"); then
+        _config_root_add_candidate "$val"
     fi
-    if [ -n "${WEBSHELL_CONFIG_ROOT:-}" ]; then
-        CONFIG_ROOT="$WEBSHELL_CONFIG_ROOT"
-        return 0
+
+    if [ -n "$site" ] && command -v systemctl >/dev/null 2>&1; then
+        show=$(systemctl show "webshell-monitor@${site}.service" -p Environment --value 2>/dev/null || true)
+        if [ -n "$show" ]; then
+            # Environment= is space-separated KEY=VAL entries.
+            for raw in $show; do
+                case "$raw" in
+                    WEBSHELL_CONFIG_ROOT=*)
+                        _config_root_add_candidate "${raw#WEBSHELL_CONFIG_ROOT=}"
+                        ;;
+                esac
+            done
+        fi
     fi
-    local env_file="$SCRIPT_HOME/engine.env" line val unit raw
-    if [ -f "$env_file" ]; then
-        while IFS= read -r line || [ -n "$line" ]; do
-            case "$line" in
-                ''|\#*) continue ;;
-                WEBSHELL_CONFIG_ROOT=*)
-                    val="${line#WEBSHELL_CONFIG_ROOT=}"
-                    val="${val#\"}"
-                    val="${val%\"}"
-                    val="${val#\'}"
-                    val="${val%\'}"
-                    if [ -n "$val" ]; then
-                        CONFIG_ROOT="$val"
-                        return 0
-                    fi
-                    ;;
-            esac
-        done < "$env_file"
-    fi
+
     unit="/etc/systemd/system/webshell-monitor@.service"
     if [ -f "$unit" ]; then
         raw=$(grep -E '^Environment=WEBSHELL_CONFIG_ROOT=' "$unit" 2>/dev/null | head -1 || true)
         if [ -n "$raw" ]; then
-            CONFIG_ROOT="${raw#Environment=WEBSHELL_CONFIG_ROOT=}"
-            if [ -n "$CONFIG_ROOT" ]; then
+            _config_root_add_candidate "${raw#Environment=WEBSHELL_CONFIG_ROOT=}"
+        fi
+    fi
+
+    for env_file in \
+        "${WEBSHELL_CONTROLPLANE_ENV:-}" \
+        /etc/webshell-monitor/controlplane.env
+    do
+        [ -n "$env_file" ] || continue
+        if val=$(_config_root_from_file "$env_file"); then
+            _config_root_add_candidate "$val"
+        fi
+    done
+
+    # Backend .env is what makes controlplane unlock work when CLI env is empty.
+    for be in \
+        "${WEBSHELL_BACKEND_DIR:-}/.env" \
+        "$SCRIPT_HOME/../anti-webshell/backend/.env" \
+        /opt/anti-webshell/backend/.env
+    do
+        [ -n "$be" ] || continue
+        if val=$(_config_root_from_file "$be"); then
+            _config_root_add_candidate "$val"
+        fi
+    done
+
+    # If a candidate's parent has controlplane.env with a different root, include it.
+    local c
+    for c in "${CONFIG_ROOT_CANDIDATES[@]+"${CONFIG_ROOT_CANDIDATES[@]}"}"; do
+        parent="$c"
+        [ "$(basename "$c")" = "sites" ] && parent=$(dirname "$c")
+        if val=$(_config_root_from_file "$parent/controlplane.env"); then
+            _config_root_add_candidate "$val"
+        fi
+    done
+}
+
+# Prefer a candidate where <site>.conf exists; else first candidate.
+resolve_config_root() {
+    local site=${1:-} c
+    collect_config_root_candidates "$site"
+
+    if [ -n "$site" ]; then
+        for c in "${CONFIG_ROOT_CANDIDATES[@]+"${CONFIG_ROOT_CANDIDATES[@]}"}"; do
+            if [ -f "$c/${site}.conf" ]; then
+                CONFIG_ROOT="$c"
                 return 0
             fi
-        fi
+        done
+    fi
+
+    if [ "${#CONFIG_ROOT_CANDIDATES[@]}" -gt 0 ]; then
+        CONFIG_ROOT="${CONFIG_ROOT_CANDIDATES[0]}"
+        return 0
     fi
     return 1
 }
@@ -135,11 +226,30 @@ load_list_file_into() {
 
 load_site_config() {
     local site=$1
-    local conf="$CONFIG_ROOT/${site}.conf"
+    local conf c tried=""
+
+    # Re-resolve preferring a root that actually has this site conf (systemd may
+    # still advertise a stale /etc path while controlplane uses backend/.env).
+    if ! resolve_config_root "$site"; then
+        echo "错误: 未设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录）" >&2
+        exit 1
+    fi
+    conf="$CONFIG_ROOT/${site}.conf"
 
     if [ ! -f "$conf" ]; then
+        for c in "${CONFIG_ROOT_CANDIDATES[@]+"${CONFIG_ROOT_CANDIDATES[@]}"}"; do
+            tried="${tried}  - ${c}/${site}.conf"
+            if [ -f "${c}/${site}.conf" ]; then
+                tried="${tried} (存在)"
+            fi
+            tried="${tried}"$'\n'
+        done
         echo "错误: 站点配置不存在: $conf" >&2
-        echo "请先运行: render_site_config.sh $site <project_dir> [profile]" >&2
+        if [ -n "$tried" ]; then
+            echo "已尝试的候选路径:" >&2
+            printf '%s' "$tried" >&2
+        fi
+        echo "请核对 backend/.env 与 systemd 中的 WEBSHELL_CONFIG_ROOT 是否一致，或运行: render_site_config.sh $site <project_dir> [profile]" >&2
         exit 1
     fi
 
@@ -2613,7 +2723,7 @@ require_site_arg() {
         exit 1
     fi
     if [ -z "${CONFIG_ROOT:-}" ]; then
-        if ! resolve_config_root; then
+        if ! resolve_config_root "${SITE_ID:-}"; then
             echo "错误: 未设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录）" >&2
             echo "提示: export WEBSHELL_CONFIG_ROOT=… 后使用 sudo -E；或重新 install 以生成 engine.env" >&2
             exit 1
