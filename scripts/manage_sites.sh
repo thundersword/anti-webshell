@@ -52,9 +52,41 @@ resolve_install_paths() {
         fi
     fi
     if [ -z "$CONFIG_ROOT" ]; then
+        local env_file="$INSTALL_DIR/engine.env" line val
+        if [ -f "$env_file" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+                case "$line" in
+                    ''|\#*) continue ;;
+                    WEBSHELL_CONFIG_ROOT=*)
+                        val="${line#WEBSHELL_CONFIG_ROOT=}"
+                        val="${val#\"}"
+                        val="${val%\"}"
+                        val="${val#\'}"
+                        val="${val%\'}"
+                        if [ -n "$val" ]; then
+                            CONFIG_ROOT="$val"
+                            break
+                        fi
+                        ;;
+                esac
+            done < "$env_file"
+        fi
+    fi
+    if [ -z "$CONFIG_ROOT" ]; then
+        local unit="/etc/systemd/system/webshell-monitor@.service" raw
+        if [ -f "$unit" ]; then
+            raw=$(grep -E '^Environment=WEBSHELL_CONFIG_ROOT=' "$unit" 2>/dev/null | head -1 || true)
+            if [ -n "$raw" ]; then
+                CONFIG_ROOT="${raw#Environment=WEBSHELL_CONFIG_ROOT=}"
+            fi
+        fi
+    fi
+    if [ -z "$CONFIG_ROOT" ]; then
         print_error "未设置 WEBSHELL_CONFIG_ROOT（站点 conf 目录，例如 …/webshell-monitor/sites）"
         exit 1
     fi
+    export WEBSHELL_CONFIG_ROOT="$CONFIG_ROOT"
+    export WEBSHELL_INSTALL_DIR="$INSTALL_DIR"
 }
 
 install_unit_template() {
@@ -160,6 +192,13 @@ cmd_install() {
         find "$INSTALL_DIR" -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' \) \
             -exec chattr -i {} + 2>/dev/null || true
     fi
+
+    # CLI / sudo 无 -E 时仍能找到站点 conf（webshell_monitor.sh 会读此文件）
+    cat > "$INSTALL_DIR/engine.env" << EOF
+WEBSHELL_INSTALL_DIR=$INSTALL_DIR
+WEBSHELL_CONFIG_ROOT=$CONFIG_ROOT
+EOF
+    chmod 600 "$INSTALL_DIR/engine.env" 2>/dev/null || true
 
     cp "$SCRIPT_HOME/webshell_monitor.sh" "$INSTALL_DIR/"
     cp "$RENDER_SITE_CONFIG" "$INSTALL_DIR/"
@@ -438,7 +477,8 @@ cmd_lock_self() {
         print_error "未安装引擎，请先: $0 install"
         exit 1
     fi
-    "$INSTALL_DIR/webshell_monitor.sh" --site controlplane --lock
+    WEBSHELL_CONFIG_ROOT="$CONFIG_ROOT" \
+        "$INSTALL_DIR/webshell_monitor.sh" --site controlplane --lock
     print_msg "已锁定 controlplane 自保路径，当前文件已记为备份"
 }
 
@@ -448,7 +488,8 @@ cmd_unlock_self() {
         print_error "未安装引擎，请先: $0 install"
         exit 1
     fi
-    "$INSTALL_DIR/webshell_monitor.sh" --site controlplane --unlock
+    WEBSHELL_CONFIG_ROOT="$CONFIG_ROOT" \
+        "$INSTALL_DIR/webshell_monitor.sh" --site controlplane --unlock
     print_msg "已解锁 controlplane。发版放行到 lock-self 为止，期间 git pull 不会被隔离"
 }
 
